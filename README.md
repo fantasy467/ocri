@@ -11,7 +11,7 @@
 | **`Ocri-Setup-Full.exe`（完整版）** | 主程序 + Windows 系统 OCR + 全部离线 OCR 引擎：Tesseract 轻量版与 RapidOCR 增强版（PP-OCRv5 mobile + ONNX Runtime） | 想装完即用、需要在离线环境使用 OCR，不想再在软件内下载 |
 | **`Ocri-Setup-Lite.exe`（精简版）** | 主程序 + Windows 系统 OCR；Tesseract 与 RapidOCR 不随包提供 | 安装包尽量小，或只需要 Windows 系统 OCR，其他引擎以后按需下载 |
 
-- **完整版**安装时会把两个离线引擎预置到 `%APPDATA%\Ocri\ocr\`，装好后在「设置 → OCR 识别」里可直接选择 Tesseract 或 RapidOCR，无需联网下载；安装包体积约30MB。
+- **完整版**约32.7MB，安装时会把两个离线引擎预置到 `%APPDATA%\Ocri\ocr\`，装好后在「设置 → OCR 识别」里可直接选择 Tesseract 或 RapidOCR，无需联网下载。
 - **精简版**安装包约4.7MB，不包含任何离线 OCR 引擎；在「设置 → OCR 识别 → 离线 OCR 引擎包」中可一键下载 Tesseract 轻量版（约6.1MB，解压约15.1MB）或 RapidOCR 增强版（约22MB，解压约35.7MB），下载后自动校验 SHA-256、解压并切换为当前 OCR。
 - 两个版本共用同一安装目录、配置与快捷键，安装另一个版本可直接覆盖切换；完整版已安装的离线包会保留在用户配置目录，供程序继续使用。
 - 在线 OCR 服务（OCR.space、百度 OCR、腾讯云 OCR、Azure AI Vision、Google Cloud Vision、自定义视觉/HTTP OCR）两版都提供入口，使用时需要联网并填写自己的 Key 或接口地址，不随安装包内置。
@@ -64,7 +64,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1
 - `Ocri-Setup-Lite.exe`：不带离线 OCR 引擎包；
 - `Ocri-Setup-Full.exe`：通过 `/DFULL_EDITION` 把 `ocr-bundled/` 中的 Tesseract 与 RapidOCR 一并打包。
 
-CI 为 `.github/workflows/rust-windows.yml`，每次在 Windows runner 上执行格式检查、单测、Release 构建、精简版与完整版安装包构建，并上传两个安装包工件。
+CI 为 `.github/workflows/rust-windows.yml`，每次在 Windows runner 上执行格式检查、单测、Release 构建、精简版与完整版安装包构建，并上传两个安装包工件。推送 `v*` 标签时，CI 会自动创建对应的 GitHub Release，上传 `Ocri-Setup-Full.exe`、`Ocri-Setup-Lite.exe` 与 `ocri.exe`，发布说明使用 `.github/RELEASE_BODY.md` 中的版本区别说明。
 
 ## 配置与数据
 
