@@ -87,8 +87,11 @@ jobs:
         run: |
           $tag = "${{ github.ref_name }}"
           $repo = "${{ github.repository }}"
+          $ErrorActionPreference = "Continue"
           gh release view $tag --repo $repo 2>$null | Out-Null
-          if ($LASTEXITCODE -eq 0) {
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = "Stop"
+          if ($exists) {
             gh release upload $tag "Ocri-Setup-Full.exe" "Ocri-Setup-Lite.exe" "target\release\ocri.exe" --clobber --repo $repo
           } else {
             gh release create $tag "Ocri-Setup-Full.exe" "Ocri-Setup-Lite.exe" "target\release\ocri.exe" --title "Ocri $tag" --notes-file ".github\RELEASE_BODY.md" --repo $repo
