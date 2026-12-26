@@ -263,7 +263,7 @@ impl OcrService for TesseractOcr {
         // Tesseract 对小字号/小选区同样不友好：复用放大补白预处理后再识别。
         let processed = preprocess_ocr_png(image).unwrap_or_else(|_| image.to_vec());
         std::fs::write(&path, &processed).map_err(|e| format!("写入临时图片失败：{}", e))?;
-        // 兼容旧版便携目录与自定义 OCRI_TESSERACT_EXE，也支持用户自行安装并加入 PATH 的 Tesseract。
+        // 优先使用离线包或自定义 OCRI_TESSERACT_EXE，也支持系统 PATH 中的 Tesseract。
         let mut tesseract_program = std::path::PathBuf::from("tesseract");
         let mut tessdata_dir: Option<std::path::PathBuf> = None;
         let mut downloaded_pack = false;
@@ -286,21 +286,6 @@ impl OcrService for TesseractOcr {
             tesseract_program = pack_exe;
             tessdata_dir = td;
             downloaded_pack = true;
-        } else if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                for rel in ["tesseract/tesseract.exe", "tesseract-ocr/tesseract.exe"] {
-                    let cand = dir.join(rel);
-                    if cand.exists() {
-                        let td = cand
-                            .parent()
-                            .map(|d| d.join("tessdata"))
-                            .filter(|d| d.exists());
-                        tesseract_program = cand;
-                        tessdata_dir = td;
-                        break;
-                    }
-                }
-            }
         }
         let mapped = match lang2(lang) {
             "zh" => "chi_sim+eng",

@@ -53,7 +53,7 @@ impl From<&FontRenderingParams> for gpui_renderer_d3d11::FontRenderingParams {
 }
 
 fn text_enhancement_disabled() -> bool {
-    std::env::var("POT_RS_DISABLE_TEXT_ENHANCE")
+    std::env::var("OCRI_DISABLE_TEXT_ENHANCE")
         .is_ok_and(|value| value == "true" || value == "1")
 }
 
@@ -120,7 +120,7 @@ fn font_render_diag() -> &'static Mutex<FontRenderDiag> {
 }
 
 fn diag_target_family() -> Option<String> {
-    std::env::var("POT_RS_FONT_DIAG_FAMILY")
+    std::env::var("OCRI_FONT_DIAG_FAMILY")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -295,7 +295,7 @@ fn maybe_log_coverage_diag(family: &HSTRING, subpixel: bool, bytes: &[u8]) {
     if COVERAGE_DIAG_WRITTEN.swap(true, Ordering::Relaxed) {
         return;
     }
-    let Ok(log_path) = std::env::var("POT_RS_SYSTEM_FONT_LOG") else {
+    let Ok(log_path) = std::env::var("OCRI_SYSTEM_FONT_LOG") else {
         return;
     };
     if log_path.trim().is_empty() {
@@ -344,7 +344,7 @@ fn maybe_write_font_render_diag() {
         if diag.written || diag.rec_mode_raw.is_none() {
             return;
         }
-        let Ok(log_path) = std::env::var("POT_RS_SYSTEM_FONT_LOG") else {
+        let Ok(log_path) = std::env::var("OCRI_SYSTEM_FONT_LOG") else {
             return;
         };
         if log_path.trim().is_empty() {
@@ -365,7 +365,7 @@ fn maybe_write_font_render_diag() {
         } else {
             format!("\"{}\"", escape_diag_value(axis_raw))
         };
-        let force_grayscale = std::env::var("POT_RS_FORCE_GRAYSCALE")
+        let force_grayscale = std::env::var("OCRI_FORCE_GRAYSCALE")
             .is_ok_and(|value| value == "true" || value == "1");
         let disable_text_enhancement = text_enhancement_disabled();
         format!(
@@ -391,7 +391,7 @@ fn maybe_write_font_render_diag() {
         )
     };
 
-    let Ok(log_path) = std::env::var("POT_RS_SYSTEM_FONT_LOG") else {
+    let Ok(log_path) = std::env::var("OCRI_SYSTEM_FONT_LOG") else {
         return;
     };
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log_path) {

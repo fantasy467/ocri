@@ -12,7 +12,6 @@ pub struct Config {
 
 impl Config {
     pub fn load() -> Self {
-        migrate_legacy_config();
         let path = config_path();
         let values = std::fs::read_to_string(&path)
             .ok()
@@ -206,38 +205,6 @@ pub fn config_path() -> PathBuf {
     }
     let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
     base.join("Ocri").join("config.json")
-}
-
-/// 首次启动 Ocri 时，把旧版 `%APPDATA%/pot-rs` 下的配置和已下载离线包复制到 `%APPDATA%/Ocri`。
-/// 旧目录保留作备份；若新配置已存在或设置了 `OCRI_CONFIG_DIR` 则跳过。
-fn migrate_legacy_config() {
-    if std::env::var_os("OCRI_CONFIG_DIR").is_some() {
-        return;
-    }
-    let Some(base) = dirs::config_dir() else {
-        return;
-    };
-    let new_dir = base.join("Ocri");
-    let old_dir = base.join("pot-rs");
-    if new_dir.join("config.json").exists() || !old_dir.join("config.json").is_file() {
-        return;
-    }
-    let _ = copy_dir_recursive(&old_dir, &new_dir);
-}
-
-fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let path = entry.path();
-        let target = dst.join(entry.file_name());
-        if path.is_dir() {
-            copy_dir_recursive(&path, &target)?;
-        } else if path.is_file() && !target.exists() {
-            std::fs::copy(&path, &target)?;
-        }
-    }
-    Ok(())
 }
 
 pub fn default_display_name(name: &str) -> &str {

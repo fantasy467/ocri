@@ -49,24 +49,29 @@ jobs:
           $exe = Resolve-Path "target\release\ocri.exe"
           "EXE=$exe BYTES=$((Get-Item $exe).Length)" | Tee-Object -FilePath rust-build-info.txt
 
-      - name: Build NSIS installer
+      - name: Build NSIS installers (Lite + Full)
         shell: powershell
         run: |
           $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
           if (!(Test-Path $nsis)) {
             choco install nsis -y --no-progress
-            $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
           }
-          & $nsis "installer\ocri.nsi"
+          powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\build-installers.ps1" -SkipCargoBuild
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-Item "Ocri-Setup.exe" | ForEach-Object { "SETUP=$($_.FullName) BYTES=$($_.Length)" } | Tee-Object -FilePath setup-build-info.txt
+          $lite = Get-Item "Ocri-Setup-Lite.exe"
+          $full = Get-Item "Ocri-Setup-Full.exe"
+          @(
+            "LITE=$($lite.FullName) BYTES=$($lite.Length)",
+            "FULL=$($full.FullName) BYTES=$($full.Length)"
+          ) | Tee-Object -FilePath setup-build-info.txt
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
           name: ocri-windows
           path: |
-            Ocri-Setup.exe
+            Ocri-Setup-Full.exe
+            Ocri-Setup-Lite.exe
             target/release/ocri.exe
             rust-build-info.txt
             setup-build-info.txt

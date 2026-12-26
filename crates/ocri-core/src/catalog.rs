@@ -48,16 +48,16 @@ pub fn ocr_providers() -> Vec<ProviderGuide> {
         },
         ProviderGuide {
             id: "tesseract", name: "Tesseract 本地 OCR", billing: "local", ocr: true,
-            free_tier: "完全免费、离线、无限次；在软件内下载约5.9MB轻量离线包（解压约14.4MB）",
+            free_tier: "完全免费、离线、无限次；完整版已内置；精简版在软件内下载约5.9MB轻量离线包（解压约14.4MB）",
             register_url: "",
-            setup_hint: "在「设置 → OCR 识别 → 离线 OCR 引擎包」下载 Tesseract 轻量版即可启用；离线包包含 chi_sim 与 eng 模型，也可自行安装 Tesseract 并加入 PATH。",
+            setup_hint: "完整版已内置，直接选择即可；精简版请在「设置 → OCR 识别 → 离线 OCR 引擎包」下载 Tesseract 轻量版（含 chi_sim 与 eng 模型），也可自行安装 Tesseract 并加入 PATH。",
             fields: vec![f("language", "语言包（可选）", "默认 chi_sim+eng（离线包仅含简体中文/英文）", false)],
         },
         ProviderGuide {
             id: "rapidocr", name: "RapidOCR 增强识别（PP-OCRv5）", billing: "local", ocr: true,
-            free_tier: "完全免费、离线；在软件内下载约21MB增强包（解压约34.1MB）",
+            free_tier: "完全免费、离线；完整版已内置；精简版在软件内下载约21MB增强包（解压约34.1MB）",
             register_url: "",
-            setup_hint: "在「设置 → OCR 识别 → 离线 OCR 引擎包」下载 RapidOCR 增强版即可启用；PP-OCRv5 mobile 中英混排识别效果最好，无需填写参数。",
+            setup_hint: "完整版已内置，直接选择即可；精简版请在「设置 → OCR 识别 → 离线 OCR 引擎包」下载 RapidOCR 增强版；PP-OCRv5 mobile 中英混排识别效果最好，无需填写参数。",
             fields: vec![],
         },
         ProviderGuide {

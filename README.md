@@ -4,16 +4,27 @@
 
 ## 下载
 
-Windows 安装包见本仓库的 [Releases](https://github.com/fantasy467/ocri/releases)。首次安装后默认启用开机自启动与全局快捷键 `Alt+Shift+O`。
+每次发布同时提供两个 Windows 安装包，见本仓库的 [Releases](https://github.com/fantasy467/ocri/releases)。两者是同一个软件、功能完全相同，唯一区别是是否内置离线 OCR 引擎包：
+
+| 安装包 | 包含内容 | 适合谁 |
+| --- | --- | --- |
+| **`Ocri-Setup-Full.exe`（完整版）** | 主程序 + Windows 系统 OCR + 全部离线 OCR 引擎：Tesseract 轻量版与 RapidOCR 增强版（PP-OCRv5 mobile + ONNX Runtime） | 想装完即用、需要在离线环境使用 OCR，不想再在软件内下载 |
+| **`Ocri-Setup-Lite.exe`（精简版）** | 主程序 + Windows 系统 OCR；Tesseract 与 RapidOCR 不随包提供 | 安装包尽量小，或只需要 Windows 系统 OCR，其他引擎以后按需下载 |
+
+- **完整版**安装时会把两个离线引擎预置到 `%APPDATA%\Ocri\ocr\`，装好后在「设置 → OCR 识别」里可直接选择 Tesseract 或 RapidOCR，无需联网下载；安装包体积约30MB。
+- **精简版**安装包约4.7MB，不包含任何离线 OCR 引擎；在「设置 → OCR 识别 → 离线 OCR 引擎包」中可一键下载 Tesseract 轻量版（约6.1MB，解压约15.1MB）或 RapidOCR 增强版（约22MB，解压约35.7MB），下载后自动校验 SHA-256、解压并切换为当前 OCR。
+- 两个版本共用同一安装目录、配置与快捷键，安装另一个版本可直接覆盖切换；完整版已安装的离线包会保留在用户配置目录，供程序继续使用。
+- 在线 OCR 服务（OCR.space、百度 OCR、腾讯云 OCR、Azure AI Vision、Google Cloud Vision、自定义视觉/HTTP OCR）两版都提供入口，使用时需要联网并填写自己的 Key 或接口地址，不随安装包内置。
+- 首次安装后默认启用开机自启动与全局快捷键 `Alt+Shift+O`。
 
 ## 功能
 
 - **截图 OCR 与翻译**：全屏选区截图 → OCR → 自动复制到剪贴板并回填翻译；默认全局快捷键 `Alt+Shift+O`，可在设置页点击输入框直接录制新组合键。
-- **OCR 单选，多翻译并行**：默认使用 Windows 系统 OCR，也支持下载离线 OCR 引擎包、OCR.space、百度 OCR、腾讯云 OCR、Azure AI Vision、Google Cloud Vision 以及自定义视觉/HTTP OCR。翻译卡片并行返回，互不阻塞。
+- **OCR 单选，多翻译并行**：默认使用 Windows 系统 OCR；完整版可直接使用 Tesseract 与 RapidOCR，精简版可在软件内下载离线引擎包；同时支持 OCR.space、百度 OCR、腾讯云 OCR、Azure AI Vision、Google Cloud Vision 以及自定义视觉/HTTP OCR。翻译卡片并行返回，互不阻塞。
 - **离线 OCR 引擎包**：设置 → OCR 识别 → 离线 OCR 引擎包，可按需下载：
-  - **Tesseract 轻量版**（下载约 5.9MB，解压约 14.4MB）：MSVC 精简引擎 + 简体中文/英文 fast 模型；
-  - **RapidOCR 增强版**（下载约 21MB，解压约 34.1MB）：PP-OCRv5 mobile + ONNX Runtime，中英混排识别效果最好。
-  - 下载完成后自动校验 SHA-256、解压到配置目录并切换为当前 OCR；删除 RapidOCR 时如 ONNX Runtime 正被占用，会在下次启动时自动清理。空闲 40 秒后释放 RapidOCR 会话以降低后台内存。
+  - **Tesseract 轻量版**：MSVC 精简引擎 + 简体中文/英文 fast 模型，体积小，适合离线基础识别；
+  - **RapidOCR 增强版**：PP-OCRv5 mobile + ONNX Runtime，中英混排、小字与多字体截图识别效果最好。
+  - 下载完成后自动校验 SHA-256、解压到配置目录并切换为当前 OCR；删除 RapidOCR 时如 ONNX Runtime 正被占用，会在下次启动时自动清理。空闲40秒后释放 RapidOCR 会话以降低后台内存。
 - **翻译服务**：谷歌翻译、微软翻译、Lingva / 备用翻译、ECDICT 英汉词典、DeepL、智谱 AI、Gemini、OpenAI 兼容接口等。
 - **朗读**：每个翻译结果卡片支持 Windows SAPI 本地离线朗读。
 - **设置即时生效**：翻译服务、OCR 识别、代理、快捷键、主题配色、开机自启动等设置修改后立即保存并生效，无需“保存并应用”。
@@ -42,14 +53,24 @@ cargo test -p ocri-core -p ocri-services -p ocri-ocr -p ocri-engine -p ocri-plat
 cargo build --release -p ocri-app
 ```
 
-Windows 安装包使用 `installer/ocri.nsi`（NSIS）生成 `Ocri-Setup.exe`。CI 为 `.github/workflows/rust-windows.yml`，在 Windows runner 上执行格式检查、单测、Release 构建和安装包构建并上传工件。
+在 Windows 上构建两个安装包（需要 NSIS 3）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1
+```
+
+脚本会下载并校验两个固定版本的离线 OCR 引擎包到 `ocr-bundled/`，然后调用 `installer/ocri.nsi` 分别生成：
+
+- `Ocri-Setup-Lite.exe`：不带离线 OCR 引擎包；
+- `Ocri-Setup-Full.exe`：通过 `/DFULL_EDITION` 把 `ocr-bundled/` 中的 Tesseract 与 RapidOCR 一并打包。
+
+CI 为 `.github/workflows/rust-windows.yml`，每次在 Windows runner 上执行格式检查、单测、Release 构建、精简版与完整版安装包构建，并上传两个安装包工件。
 
 ## 配置与数据
 
 - 配置路径：`%APPDATA%/Ocri/config.json`；测试/便携模式可用环境变量 `OCRI_CONFIG_DIR` 覆盖。
-- 离线 OCR 引擎包：`%APPDATA%/Ocri/ocr/`。
-- 首次启动 Ocri 时，若新配置不存在且旧版 `%APPDATA%/pot-rs/config.json` 存在，会自动把旧配置和离线包复制到 `%APPDATA%/Ocri/`。
+- 离线 OCR 引擎包：`%APPDATA%/Ocri/ocr/`（完整版安装时预置；精简版在软件内下载）。
 
 ## 许可证
 
-[GPL-3.0-only](./LICENSE)。项目起源与第三方组件致谢见 [ATTRIBUTION.md](./ATTRIBUTION.md)。
+[GPL-3.0-only](./LICENSE)。第三方组件与出处致谢见 [ATTRIBUTION.md](./ATTRIBUTION.md)。

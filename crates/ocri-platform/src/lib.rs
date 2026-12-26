@@ -540,8 +540,6 @@ mod windows_impl {
                 KEY_SET_VALUE,
             )
             .map_err(|e| e.to_string())?;
-        // 清理旧版 Pot RS 的自启动项，避免开机仍拉起旧版 exe 抢占全局快捷键。
-        let _ = key.delete_value("PotRS");
         if enabled {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let cmd = format!("\"{}\" --background", exe.display());
