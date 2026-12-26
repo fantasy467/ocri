@@ -72,7 +72,22 @@ foreach ($pack in $packs) {
     $dest = Join-Path $bundleRoot $pack.Id
     if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
     New-Item -ItemType Directory -Force -Path $dest | Out-Null
-    Expand-Archive -Path $zip -DestinationPath $dest -Force
+    # 离线包使用 ZIP LZMA 压缩，Windows PowerShell 的 Expand-Archive 不支持该算法，
+    # 优先用 7-Zip，找不到时回退到系统自带的 bsdtar。
+    $sevenZip = @(
+        (Join-Path ${env:ProgramFiles} "7-Zip\7z.exe")
+    )
+    if (${env:ProgramFiles(x86)}) { $sevenZip += (Join-Path ${env:ProgramFiles(x86)} "7-Zip\7z.exe") }
+    $sevenZip = $sevenZip | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($sevenZip) {
+        & $sevenZip x $zip "-o$dest" -y | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "解压离线 OCR 包 $($pack.Id) 失败（7-Zip 退出码 $LASTEXITCODE）" }
+    } else {
+        $tar = Get-Command tar.exe -ErrorAction SilentlyContinue
+        if (-not $tar) { throw "找不到 7z.exe 或 tar.exe，无法解压离线 OCR 包" }
+        & $tar.Source -xf $zip -C $dest
+        if ($LASTEXITCODE -ne 0) { throw "解压离线 OCR 包 $($pack.Id) 失败（tar 退出码 $LASTEXITCODE）" }
+    }
     foreach ($rel in $pack.Required) {
         if (-not (Test-Path (Join-Path $dest $rel))) {
             throw "离线 OCR 包 $($pack.Id) 缺少必要文件：$rel"
