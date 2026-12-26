@@ -1,0 +1,28 @@
+[package]
+name = "ocri-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+default-run = "ocri"
+build = "build.rs"
+
+[[bin]]
+name = "ocri"
+path = "src/main.rs"
+
+[dependencies]
+ocri-core = { path = "../ocri-core" }
+ocri-net = { path = "../ocri-net" }
+ocri-services = { path = "../ocri-services" }
+ocri-platform = { path = "../ocri-platform" }
+ocri-ui = { path = "../ocri-ui" }
+gpui-kit.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+log.workspace = true
+env_logger.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+embed-resource = "3.0.12"

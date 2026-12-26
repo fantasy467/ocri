@@ -1,0 +1,16 @@
+[package]
+name = "ocri-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ocri-core = { path = "../ocri-core" }
+ocri-net = { path = "../ocri-net" }
+ocri-services = { path = "../ocri-services" }
+ocri-ocr = { path = "../ocri-ocr" }
+serde_json.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

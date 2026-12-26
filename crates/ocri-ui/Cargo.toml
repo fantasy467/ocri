@@ -1,0 +1,20 @@
+[package]
+name = "ocri-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ocri-core = { path = "../ocri-core" }
+ocri-engine = { path = "../ocri-engine" }
+ocri-platform = { path = "../ocri-platform" }
+gpui-kit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+tokio.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Registry"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_DirectWrite", "Win32_Graphics_Gdi", "Win32_Globalization", "Win32_System_SystemServices"] }
+raw-window-handle = "0.6"

@@ -1,0 +1,20 @@
+[package]
+name = "ocri-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ocri-core = { path = "../ocri-core" }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+urlencoding.workspace = true
+log.workspace = true
+futures-util = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_System_Memory"] }
+winreg = "0.55"

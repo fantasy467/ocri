@@ -1,0 +1,24 @@
+[package]
+name = "ocri-services"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ocri-core = { path = "../ocri-core" }
+ocri-net = { path = "../ocri-net" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+url.workspace = true
+urlencoding.workspace = true
+base64.workspace = true
+sha2.workspace = true
+md5.workspace = true
+uuid.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+hmac.workspace = true
+log.workspace = true

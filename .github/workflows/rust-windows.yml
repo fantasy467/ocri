@@ -1,0 +1,73 @@
+name: Ocri Windows
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare Rust 1.100.1
+        shell: powershell
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup default 1.100.1
+          rustup component add rustfmt clippy --toolchain 1.100.1
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      - name: Format check
+        shell: powershell
+        run: cargo fmt --all -- --check
+
+      - name: Unit and mock integration tests
+        shell: powershell
+        run: cargo test -p ocri-core -p ocri-services -p ocri-ocr -p ocri-engine -p ocri-platform -- --nocapture
+
+      - name: Build release ocri.exe
+        shell: powershell
+        run: |
+          cargo build --release -p ocri-app
+          $exe = Resolve-Path "target\release\ocri.exe"
+          "EXE=$exe BYTES=$((Get-Item $exe).Length)" | Tee-Object -FilePath rust-build-info.txt
+
+      - name: Build NSIS installer
+        shell: powershell
+        run: |
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (!(Test-Path $nsis)) {
+            choco install nsis -y --no-progress
+            $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          }
+          & $nsis "installer\ocri.nsi"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item "Ocri-Setup.exe" | ForEach-Object { "SETUP=$($_.FullName) BYTES=$($_.Length)" } | Tee-Object -FilePath setup-build-info.txt
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ocri-windows
+          path: |
+            Ocri-Setup.exe
+            target/release/ocri.exe
+            rust-build-info.txt
+            setup-build-info.txt
+          if-no-files-found: error
