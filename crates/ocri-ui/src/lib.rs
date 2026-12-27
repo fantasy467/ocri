@@ -701,9 +701,7 @@ pub(crate) struct TranslateApp {
     capture_tx: Sender<Result<Vec<u8>, String>>,
     pending_ocr_text: Option<String>,
     focus_input_next_render: bool,
-    /// 翻译浮窗失焦自动收起：是否已观测到主窗处于前台，避免首次唤起瞬间误隐藏。
-    popup_was_foreground: bool,
-    /// 浮窗是否因点击空白处被用户收起（OCR 仍在进行时不重新弹窗打扰）。
+    /// 浮窗是否因点击窗口外部被用户收起（OCR 仍在进行时不重新弹窗打扰）。
     popup_dismissed: bool,
     // 结果朗读（Windows 内置 SAPI，本地离线、零语音包体积）
     tts_playing: Option<TtsPlayback>,
@@ -1076,7 +1074,6 @@ impl TranslateApp {
             capture_tx: tx.clone(),
             pending_ocr_text: None,
             focus_input_next_render: false,
-            popup_was_foreground: false,
             popup_dismissed: false,
             tts_playing: None,
             tts_seq: 0,
@@ -1209,9 +1206,10 @@ impl TranslateApp {
             }
         })
         .detach();
-        // 翻译浮窗失焦自动收起：OCR 识屏/托盘唤起后不占任务栏，点击空白处（窗口失焦）即隐藏。
-        // GPUI Windows 后端未暴露 WM_ACTIVATE 失焦事件，这里以 100ms 轮询前台窗口实现。
-        // 隐藏到托盘后完全跳过 UI update 并放慢到 260ms，避免后台 10Hz 空转唤醒页面、推高内存与 CPU。
+        // 翻译浮窗只在用户实际点击窗口外部时收起：通知弹出、其它程序抢占焦点、
+        // 切换输入法等都不会导致隐藏。Windows 下由全局低层鼠标钩子记录主窗可见时的
+        // 窗口外按键，这里每 100ms 取一次事件；隐藏到托盘后不跑 UI update 并放慢到 260ms，
+        // 避免后台空转唤醒页面、推高内存与 CPU。
         let mut was_visible = ocri_platform::main_window_is_visible();
         cx.spawn(async move |this, cx| loop {
             let delay_ms = if was_visible { 100 } else { 260 };
@@ -1222,7 +1220,6 @@ impl TranslateApp {
             if !visible {
                 if was_visible {
                     let _ = this.update(cx, |app, _| {
-                        app.popup_was_foreground = false;
                         app.stop_tts_playback();
                     });
                 }
@@ -1244,20 +1241,14 @@ impl TranslateApp {
                             cx.notify();
                         }
                     }
-                    if ocri_platform::main_window_is_foreground() {
-                        app.popup_was_foreground = true;
-                        app.popup_dismissed = false;
+                    // 点击事件无论是否允许收起都要消费掉，避免设置页关闭后补收起。
+                    if !ocri_platform::take_outside_click() {
                         return false;
                     }
-                    // 仅在曾经确认前台后失焦才收起；设置页、快捷键录制、置顶固定时保持显示。
-                    if !app.popup_was_foreground
-                        || app.show_settings
-                        || app.recording_hotkey
-                        || app.pinned
-                    {
+                    // 设置页、快捷键录制、置顶固定时，点击窗口外也不收起。
+                    if app.show_settings || app.recording_hotkey || app.pinned {
                         return false;
                     }
-                    app.popup_was_foreground = false;
                     app.popup_dismissed = true;
                     app.stop_tts_playback();
                     app.open_lang_menu = None;
@@ -1361,9 +1352,8 @@ impl TranslateApp {
 
     /// 显示并置前主窗口；GPUI Windows 的 activate 会模拟输入以可靠解除前台锁。
     fn present_main_window(&mut self, cx: &mut Context<Self>) {
-        // 重新唤起时等待下一次前台观测，防止唤起过渡期间误判失焦。
-        self.popup_was_foreground = false;
         self.popup_dismissed = false;
+        // focus_main_window 同时清掉唤起前残留的“点击外部”事件，避免刚弹出就误收起。
         ocri_platform::focus_main_window();
         if let Some(handle) = cx.windows().first().copied() {
             let _ = handle.update(cx, |_, window, _| {

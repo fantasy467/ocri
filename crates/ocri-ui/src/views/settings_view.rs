@@ -43,7 +43,7 @@ fn link_button(
         .text()
         .xs()
         .label(label.to_string())
-        .on_click(move |_, _, _| ocri_platform::open_url(url))
+        .on_click(move |_, _, cx| cx.open_url(url))
         .render(tokens, dark, window, cx)
 }
 

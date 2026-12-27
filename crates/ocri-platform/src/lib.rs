@@ -97,11 +97,18 @@ pub fn trim_process_memory() {
     windows_impl::trim_process_memory();
 }
 
-/// 主窗口是否为当前前台窗口（用于失焦自动收起翻译浮窗）。
-pub fn main_window_is_foreground() -> bool {
+/// 启动全局鼠标监听：主窗口可见时，记录用户是否在窗口矩形外按下了鼠标键。
+/// 翻译浮窗只据此收起，不跟随前台焦点变化（通知弹窗、Alt+Tab 等不会导致隐藏）。
+pub fn init_outside_click_monitor() {
+    #[cfg(windows)]
+    windows_impl::init_outside_click_monitor();
+}
+
+/// 取走并清除一次“点击主窗口外部”的事件。
+pub fn take_outside_click() -> bool {
     #[cfg(windows)]
     {
-        windows_impl::main_window_is_foreground()
+        windows_impl::take_outside_click()
     }
     #[cfg(not(windows))]
     {
@@ -150,13 +157,6 @@ pub fn set_auto_start(enabled: bool) -> Result<(), String> {
     }
 }
 
-pub fn open_url(url: &str) {
-    #[cfg(windows)]
-    windows_impl::open_url(url);
-    #[cfg(not(windows))]
-    let _ = url;
-}
-
 #[cfg(windows)]
 mod windows_impl {
     use std::ffi::c_void;
@@ -168,9 +168,9 @@ mod windows_impl {
     use windows_sys::Win32::Graphics::Gdi::{
         BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen, DeleteDC,
         DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetDIBits, GetStockObject,
-        InvalidateRect, ReleaseDC, SelectObject, SetBkColor, SetBkMode, SetTextColor, UpdateWindow,
-        BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DT_LEFT, DT_SINGLELINE, DT_VCENTER,
-        OPAQUE, PAINTSTRUCT, PS_SOLID, SRCCOPY,
+        InvalidateRect, PtInRect, ReleaseDC, SelectObject, SetBkColor, SetBkMode, SetTextColor,
+        UpdateWindow, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DT_LEFT, DT_SINGLELINE,
+        DT_VCENTER, OPAQUE, PAINTSTRUCT, PS_SOLID, SRCCOPY,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
@@ -179,22 +179,23 @@ mod windows_impl {
         MOD_SHIFT, MOD_WIN,
     };
     use windows_sys::Win32::UI::Shell::{
-        ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-        NOTIFYICONDATAW,
+        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, BringWindowToTop, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-        DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos,
-        GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, IsWindowVisible,
-        LoadCursorW, LoadIconW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
-        SetForegroundWindow, SetLayeredWindowAttributes, SetProcessDPIAware, SetWindowLongPtrW,
-        SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
-        GWLP_HWNDPARENT, GWL_EXSTYLE, HWND_TOP, IDC_CROSS, IDI_APPLICATION, LWA_ALPHA, MF_STRING,
-        MSG, PM_REMOVE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SW_HIDE, SW_SHOW, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
-        TPM_RIGHTBUTTON, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-        WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WNDCLASSW, WS_EX_APPWINDOW,
-        WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        AppendMenuW, BringWindowToTop, CallNextHookEx, CreatePopupMenu, CreateWindowExW,
+        DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect,
+        GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
+        IsWindowVisible, LoadCursorW, LoadIconW, PeekMessageW, PostMessageW, PostQuitMessage,
+        RegisterClassW, SetForegroundWindow, SetLayeredWindowAttributes, SetProcessDPIAware,
+        SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, TrackPopupMenu,
+        TranslateMessage, UnhookWindowsHookEx, CS_HREDRAW, CS_VREDRAW, GWLP_HWNDPARENT,
+        GWL_EXSTYLE, HWND_TOP, IDC_CROSS, IDI_APPLICATION, LWA_ALPHA, MF_STRING, MSG,
+        MSLLHOOKSTRUCT, PM_REMOVE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+        TPM_RETURNCMD, TPM_RIGHTBUTTON, WH_MOUSE_LL, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN,
+        WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT,
+        WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
     fn wide(s: &str) -> Vec<u16> {
@@ -207,27 +208,75 @@ mod windows_impl {
         }
     }
 
-    pub fn open_url(url: &str) {
-        let op = wide("open");
-        let u = wide(url);
-        unsafe {
-            ShellExecuteW(
-                null_mut(),
-                op.as_ptr(),
-                u.as_ptr(),
-                null(),
-                null(),
-                SW_SHOWNORMAL,
-            );
-        }
-    }
-
     fn main_window() -> HWND {
         let title = wide("Ocri");
         unsafe { FindWindowW(null(), title.as_ptr()) }
     }
 
+    static OUTSIDE_CLICK_PENDING: AtomicBool = AtomicBool::new(false);
+
+    pub fn take_outside_click() -> bool {
+        OUTSIDE_CLICK_PENDING.swap(false, Ordering::SeqCst)
+    }
+
+    unsafe extern "system" fn mouse_hook_proc(
+        code: i32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if code >= 0 && !lparam.is_null() {
+            let msg = wparam as u32;
+            if matches!(
+                msg,
+                WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+            ) {
+                let info = &*(lparam as *const MSLLHOOKSTRUCT);
+                let hwnd = main_window();
+                if !hwnd.is_null() && IsWindowVisible(hwnd) != 0 {
+                    let mut rect: RECT = zeroed();
+                    // 仅当鼠标实际落在主窗口矩形之外时记为“点击空白处”；
+                    // 通知抢焦点、标题栏按钮与窗口内交互都不会命中。
+                    if GetWindowRect(hwnd, &mut rect) != 0 && PtInRect(&rect, info.pt) == 0 {
+                        OUTSIDE_CLICK_PENDING.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
+        }
+        CallNextHookEx(null_mut(), code, wparam, lparam)
+    }
+
+    pub fn init_outside_click_monitor() {
+        static STARTED: AtomicBool = AtomicBool::new(false);
+        if STARTED.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("ocri-mouse-hook".into())
+            .stack_size(256 * 1024)
+            .spawn(|| unsafe {
+                // WH_MOUSE_LL 钩子回调由该线程的消息循环驱动；消息循环持续运行，
+                // 钩子便在软件整个生命周期内有效，不需要在前台窗口上额外挂 WndProc。
+                let hook = SetWindowsHookExW(
+                    WH_MOUSE_LL,
+                    Some(mouse_hook_proc),
+                    GetModuleHandleW(null()),
+                    0,
+                );
+                if hook.is_null() {
+                    log::warn!("安装全局鼠标钩子失败：{}", std::io::Error::last_os_error());
+                    return;
+                }
+                let mut msg: MSG = zeroed();
+                while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                let _ = UnhookWindowsHookEx(hook);
+            });
+    }
+
     pub fn minimize_main_window() {
+        OUTSIDE_CLICK_PENDING.store(false, Ordering::SeqCst);
         unsafe {
             let hwnd = main_window();
             if !hwnd.is_null() {
@@ -344,6 +393,7 @@ mod windows_impl {
     }
 
     pub fn focus_main_window() {
+        OUTSIDE_CLICK_PENDING.store(false, Ordering::SeqCst);
         let title = wide("Ocri");
         unsafe {
             let hwnd = FindWindowW(null(), title.as_ptr());
@@ -354,14 +404,6 @@ mod windows_impl {
                 SetForegroundWindow(hwnd);
                 SetFocus(hwnd);
             }
-        }
-    }
-
-    pub fn main_window_is_foreground() -> bool {
-        let title = wide("Ocri");
-        unsafe {
-            let hwnd = FindWindowW(null(), title.as_ptr());
-            !hwnd.is_null() && GetForegroundWindow() == hwnd
         }
     }
 
@@ -1064,6 +1106,6 @@ mod tests {
         }
         init_process();
         focus_main_window();
-        open_url("");
+        assert!(!take_outside_click());
     }
 }
