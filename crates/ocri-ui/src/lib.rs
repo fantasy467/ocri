@@ -2134,6 +2134,8 @@ impl TranslateApp {
         self.config
             .set("app_palette", serde_json::json!(self.palette));
         theme::apply_theme(cx, self.dark, &self.palette, self.system_ui_font.as_deref());
+        // 窗口/任务栏与托盘图标跟随主题配色（使用调色板的主题种子色，保证白色图形对比度）。
+        ocri_platform::set_theme_icon_rgb(def.seed);
         self.save_status = format!("已切换为「{}」配色并立即生效", def.label);
         cx.notify();
     }
@@ -2551,5 +2553,6 @@ pub fn run(config: Config) {
                 },
             );
             window.detach();
+            ocri_platform::set_theme_icon_rgb(palette_by_id(&palette).seed);
         });
 }

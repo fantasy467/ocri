@@ -1938,6 +1938,21 @@ pub(crate) fn render(
         .p(px(12.))
         .child(animated_tab_content);
 
+    let version_footer = div()
+        .w_full()
+        .flex_none()
+        .h(px(26.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .pb(px(4.))
+        .child(
+            div()
+                .md3e_type(TypeToken::LabelSmall)
+                .text_color(tokens.on_surface_variant)
+                .child(format!("当前版本：v{}", env!("CARGO_PKG_VERSION"))),
+        );
+
     let root = v_flex()
         .size_full()
         .bg(tokens.surface)
@@ -1947,6 +1962,7 @@ pub(crate) fn render(
         .child(topbar)
         .child(tabs)
         .child(content)
+        .child(version_footer)
         .track_focus(&app.focus_handle)
         .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
             if input_mode::note_mouse_down() {

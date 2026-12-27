@@ -1,6 +1,7 @@
 //! Windows 平台能力：DPI 感知、全屏选区截图、全局快捷键、窗口唤起、打开外部链接。
 //! 非 Windows 平台提供可编译的 stub，便于 Linux 测试与交叉编译检查。
 
+mod theme_icon;
 pub mod tts;
 
 pub fn init_process() {
@@ -144,6 +145,14 @@ pub fn init_tray() {
     windows_impl::init_tray();
 }
 
+/// 按当前主题配色（0xRRGGBB）更新窗口图标与托盘图标；静态 exe 图标保持默认蓝色。
+pub fn set_theme_icon_rgb(rgb: u32) {
+    #[cfg(windows)]
+    windows_impl::set_theme_icon_rgb(rgb);
+    #[cfg(not(windows))]
+    let _ = rgb;
+}
+
 /// 写入/移除 HKCU\...\Run 开机自启动项；`--background` 启动时后台隐藏运行。
 pub fn set_auto_start(enabled: bool) -> Result<(), String> {
     #[cfg(windows)]
@@ -179,23 +188,25 @@ mod windows_impl {
         MOD_SHIFT, MOD_WIN,
     };
     use windows_sys::Win32::UI::Shell::{
-        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+        NOTIFYICONDATAW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, BringWindowToTop, CallNextHookEx, CreatePopupMenu, CreateWindowExW,
-        DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect,
-        GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
-        IsWindowVisible, LoadCursorW, LoadIconW, PeekMessageW, PostMessageW, PostQuitMessage,
-        RegisterClassW, SetForegroundWindow, SetLayeredWindowAttributes, SetProcessDPIAware,
-        SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, TrackPopupMenu,
-        TranslateMessage, UnhookWindowsHookEx, CS_HREDRAW, CS_VREDRAW, GWLP_HWNDPARENT,
-        GWL_EXSTYLE, HWND_TOP, IDC_CROSS, IDI_APPLICATION, LWA_ALPHA, MF_STRING, MSG,
-        MSLLHOOKSTRUCT, PM_REMOVE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-        TPM_RETURNCMD, TPM_RIGHTBUTTON, WH_MOUSE_LL, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN,
-        WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT,
-        WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        AppendMenuW, BringWindowToTop, CallNextHookEx, CreateIconFromResourceEx, CreatePopupMenu,
+        CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
+        FindWindowW, GetClientRect, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW,
+        GetWindowRect, IsWindowVisible, LoadCursorW, LoadIconW, PeekMessageW, PostMessageW,
+        PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow,
+        SetLayeredWindowAttributes, SetProcessDPIAware, SetWindowLongPtrW, SetWindowPos,
+        SetWindowsHookExW, ShowWindow, TrackPopupMenu, TranslateMessage, UnhookWindowsHookEx,
+        CS_HREDRAW, CS_VREDRAW, GWLP_HWNDPARENT, GWL_EXSTYLE, HICON, HWND_TOP, ICON_BIG,
+        ICON_SMALL, IDC_CROSS, IDI_APPLICATION, LWA_ALPHA, MF_STRING, MSG, MSLLHOOKSTRUCT,
+        PM_REMOVE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+        SW_SHOW, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+        WH_MOUSE_LL, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+        WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+        WM_SETICON, WM_XBUTTONDOWN, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_POPUP,
     };
 
     fn wide(s: &str) -> Vec<u16> {
@@ -489,11 +500,126 @@ mod windows_impl {
             }
             return 0;
         }
+        if msg == WM_TRAY_THEME_ICON {
+            let new_icon = TRAY_THEME_ICON_PENDING.swap(0, Ordering::SeqCst);
+            if new_icon != 0 {
+                let mut nid: NOTIFYICONDATAW = zeroed();
+                nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+                nid.hWnd = hwnd;
+                nid.uID = 1;
+                nid.uFlags = NIF_ICON;
+                nid.hIcon = new_icon as HICON;
+                if Shell_NotifyIconW(NIM_MODIFY, &nid) != 0 {
+                    let old = TRAY_THEME_ICON_CURRENT.swap(new_icon, Ordering::SeqCst);
+                    if old != 0 {
+                        unsafe { DestroyIcon(old as HICON) };
+                    }
+                } else {
+                    unsafe { DestroyIcon(new_icon as HICON) };
+                }
+            }
+            return 0;
+        }
         if msg == WM_DESTROY {
             PostQuitMessage(0);
             return 0;
         }
         DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    const WM_TRAY_THEME_ICON: u32 = 0x8002;
+    static TRAY_THEME_ICON_PENDING: AtomicIsize = AtomicIsize::new(0);
+    static TRAY_THEME_ICON_CURRENT: AtomicIsize = AtomicIsize::new(0);
+    static TRAY_WINDOW_HWND: AtomicIsize = AtomicIsize::new(0);
+    static WINDOW_ICON_BIG: AtomicIsize = AtomicIsize::new(0);
+    static WINDOW_ICON_SMALL: AtomicIsize = AtomicIsize::new(0);
+
+    fn create_theme_hicon(rgb: u32, size: u32) -> Result<HICON, String> {
+        let png = crate::theme_icon::render_icon_png(rgb, size)?;
+        let hicon = unsafe {
+            CreateIconFromResourceEx(
+                png.as_ptr(),
+                png.len() as u32,
+                1,
+                0x0003_0000,
+                size as i32,
+                size as i32,
+                0,
+            )
+        };
+        if hicon.is_null() {
+            Err("CreateIconFromResourceEx 失败".to_string())
+        } else {
+            Ok(hicon)
+        }
+    }
+
+    pub fn set_theme_icon_rgb(rgb: u32) {
+        let big = match create_theme_hicon(rgb, 64) {
+            Ok(h) => h,
+            Err(e) => {
+                log::warn!("生成应用大图标失败：{e}");
+                return;
+            }
+        };
+        let small = match create_theme_hicon(rgb, 32) {
+            Ok(h) => h,
+            Err(e) => {
+                unsafe { DestroyIcon(big) };
+                log::warn!("生成应用小图标失败：{e}");
+                return;
+            }
+        };
+        let tray = match create_theme_hicon(rgb, 32) {
+            Ok(h) => h,
+            Err(e) => {
+                unsafe {
+                    DestroyIcon(big);
+                    DestroyIcon(small);
+                }
+                log::warn!("生成托盘图标失败：{e}");
+                return;
+            }
+        };
+
+        let hwnd = main_window();
+        if !hwnd.is_null() {
+            unsafe {
+                SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, big as isize as LPARAM);
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    ICON_SMALL as WPARAM,
+                    small as isize as LPARAM,
+                );
+            }
+            let old_big = WINDOW_ICON_BIG.swap(big as isize, Ordering::SeqCst);
+            if old_big != 0 {
+                unsafe { DestroyIcon(old_big as HICON) };
+            }
+            let old_small = WINDOW_ICON_SMALL.swap(small as isize, Ordering::SeqCst);
+            if old_small != 0 {
+                unsafe { DestroyIcon(old_small as HICON) };
+            }
+        } else {
+            unsafe {
+                DestroyIcon(big);
+                DestroyIcon(small);
+            }
+        }
+
+        // 托盘线程可能尚未就绪：先挂起最新图标，托盘创建时直接取走；
+        // 若已就绪则投递自绘消息让托盘线程做 NIM_MODIFY 并释放旧图标。
+        let old_pending = TRAY_THEME_ICON_PENDING.swap(tray as isize, Ordering::SeqCst);
+        if old_pending != 0 {
+            unsafe { DestroyIcon(old_pending as HICON) };
+        }
+        let tray_hwnd = TRAY_WINDOW_HWND.load(Ordering::SeqCst) as HWND;
+        if !tray_hwnd.is_null() {
+            unsafe {
+                let _ = PostMessageW(tray_hwnd, WM_TRAY_THEME_ICON, 0, 0);
+            }
+        }
     }
 
     pub fn init_tray() {
@@ -539,13 +665,18 @@ mod windows_impl {
                     log::warn!("创建托盘窗口失败");
                     return;
                 }
-                // 托盘优先使用资源 ID 2 的专用高对比小图标；旧资源/缺失时再回退。
+                // 托盘默认使用资源 ID 2 的静态图标；若主题图标已生成（或稍后生成）则改用主题色图标。
                 let mut hicon = LoadIconW(hinstance, 2u32 as _);
                 if hicon.is_null() {
                     hicon = LoadIconW(hinstance, 1u32 as _);
                 }
                 if hicon.is_null() {
                     hicon = LoadIconW(null_mut(), IDI_APPLICATION);
+                }
+                TRAY_WINDOW_HWND.store(hwnd as isize, Ordering::SeqCst);
+                let pending_theme_icon = TRAY_THEME_ICON_PENDING.swap(0, Ordering::SeqCst);
+                if pending_theme_icon != 0 {
+                    hicon = pending_theme_icon as HICON;
                 }
                 let mut nid: NOTIFYICONDATAW = zeroed();
                 nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
@@ -560,6 +691,11 @@ mod windows_impl {
                 }
                 if Shell_NotifyIconW(NIM_ADD, &nid) == 0 {
                     log::warn!("添加系统托盘图标失败");
+                    if pending_theme_icon != 0 {
+                        DestroyIcon(pending_theme_icon as HICON);
+                    }
+                } else if pending_theme_icon != 0 {
+                    TRAY_THEME_ICON_CURRENT.store(pending_theme_icon, Ordering::SeqCst);
                 }
                 let mut msg: MSG = zeroed();
                 while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -567,6 +703,15 @@ mod windows_impl {
                     DispatchMessageW(&msg);
                 }
                 let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+                let pending = TRAY_THEME_ICON_PENDING.swap(0, Ordering::SeqCst);
+                if pending != 0 {
+                    DestroyIcon(pending as HICON);
+                }
+                let current = TRAY_THEME_ICON_CURRENT.swap(0, Ordering::SeqCst);
+                if current != 0 {
+                    DestroyIcon(current as HICON);
+                }
+                TRAY_WINDOW_HWND.store(0, Ordering::SeqCst);
                 if TRAY_RESTART_REQUESTED.swap(false, Ordering::SeqCst) {
                     std::process::exit(0);
                 }
