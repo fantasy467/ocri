@@ -15,6 +15,54 @@ use gpui_kit::*;
 use ocri_core::TranslateData;
 use std::time::Instant;
 
+#[derive(Clone)]
+pub(crate) struct CardDrag {
+    pub key: String,
+    pub label: String,
+}
+
+struct CardDragPreview {
+    label: SharedString,
+    position: Point<Pixels>,
+    tokens: ColorTokens,
+    dark: bool,
+}
+
+impl Render for CardDragPreview {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let width = px(280.);
+        div()
+            .pl(self.position.x - px(140.))
+            .pt(self.position.y - px(20.))
+            .child(
+                h_flex()
+                    .w(width)
+                    .h(px(40.))
+                    .px(px(12.))
+                    .gap(px(8.))
+                    .items_center()
+                    .rounded(px(12.))
+                    .bg(self.tokens.surface_container_high)
+                    .border(px(1.))
+                    .border_color(self.tokens.outline_variant)
+                    .shadow(self.tokens.menu_shadow(self.dark))
+                    .child(
+                        Icon::new(IconName::GripVertical)
+                            .with_size(px(16.))
+                            .text_color(self.tokens.on_surface_variant),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .truncate()
+                            .md3e_type(TypeToken::LabelLarge)
+                            .text_color(self.tokens.on_surface)
+                            .child(self.label.clone()),
+                    ),
+            )
+    }
+}
+
 fn top_status_text(app: &TranslateApp) -> Option<String> {
     if app.ocr_busy {
         return Some("正在识别…".to_string());
@@ -291,6 +339,39 @@ fn render_result_card(
         }))
         .render(tokens, dark, window, cx);
 
+    // 按住左侧抓手拖动卡片，松开到另一张卡片上即可把当前卡片移到目标位置。
+    let drag_info = CardDrag {
+        key: card.instance_key.clone(),
+        label: display.clone(),
+    };
+    let preview_tokens = *tokens;
+    let drag_handle = div()
+        .id(SharedString::from(format!(
+            "drag-handle-{}",
+            card.instance_key
+        )))
+        .flex_none()
+        .size(px(22.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_grab()
+        .child(
+            Icon::new(IconName::GripVertical)
+                .with_size(px(16.))
+                .text_color(tokens.on_surface_variant),
+        )
+        .on_drag(drag_info, move |info: &CardDrag, position, _window, cx| {
+            let label: SharedString = info.label.clone().into();
+            cx.new(|_| CardDragPreview {
+                label,
+                position,
+                tokens: preview_tokens,
+                dark,
+            })
+        });
+
     let header = h_flex()
         .w_full()
         .h(px(24.))
@@ -302,7 +383,8 @@ fn render_result_card(
                 .flex_1()
                 .min_w(px(0.))
                 .items_center()
-                .gap(px(6.))
+                .gap(px(4.))
+                .child(drag_handle)
                 .child(
                     div()
                         .md3e_type(TypeToken::LabelLarge)
@@ -680,7 +762,7 @@ pub(crate) fn render(
         .child(to_wrap)
         .into_any_element();
 
-    // Parallel result cards
+    // Parallel result cards（按住左侧抓手可拖动排序）
     let speaking_key = app.tts_playing.as_ref().map(|p| p.key.clone());
     let card_elements: Vec<AnyElement> = app
         .cards
@@ -692,7 +774,8 @@ pub(crate) fn render(
                 .find(|f| f.key == card.instance_key)
                 .map(|f| (f.copy_opacity, f.check_opacity));
             let speaking = speaking_key.as_deref() == Some(card.instance_key.as_str());
-            render_result_card(
+            let card_key = card.instance_key.clone();
+            let card_el = render_result_card(
                 idx,
                 card,
                 &tokens,
@@ -701,7 +784,35 @@ pub(crate) fn render(
                 speaking,
                 window,
                 cx,
-            )
+            );
+            let can_drop_key = card_key.clone();
+            let over_key = card_key.clone();
+            let drop_key = card_key.clone();
+            let over_tokens = tokens;
+            div()
+                .id(SharedString::from(format!("result-card-{card_key}")))
+                .w_full()
+                .rounded(px(14.))
+                // 预留透明描边，拖动悬停到目标卡片时只换描边颜色，不引起布局跳动。
+                .border(px(2.))
+                .border_color(tokens.primary.opacity(0.0))
+                .can_drop(move |value, _, _| {
+                    value
+                        .downcast_ref::<CardDrag>()
+                        .is_some_and(|drag| drag.key != can_drop_key)
+                })
+                .drag_over::<CardDrag>(move |style, dragged, _, _| {
+                    if dragged.key == over_key {
+                        style
+                    } else {
+                        style.border_color(over_tokens.primary)
+                    }
+                })
+                .on_drop(cx.listener(move |this, drag: &CardDrag, _, cx| {
+                    this.reorder_translate_card(&drag.key, &drop_key, cx);
+                }))
+                .child(card_el)
+                .into_any_element()
         })
         .collect();
     let results = div()
@@ -713,7 +824,7 @@ pub(crate) fn render(
         .child(
             v_flex()
                 .w_full()
-                .gap(px(6.))
+                .gap(px(2.))
                 .pb(px(4.))
                 .children(card_elements),
         )

@@ -350,11 +350,23 @@ impl SettingsForm {
             }),
         );
 
-        let tr_list = if self.translate_enabled.is_empty() {
-            vec!["google".to_string()]
-        } else {
-            self.translate_enabled.clone()
-        };
+        // 保留已有的自定义卡片顺序：先按当前配置顺序过滤仍启用的服务，
+        // 再把本次新启用的服务追加到末尾；只有全部关闭时才回退到默认谷歌翻译。
+        // 设置页的开关列表是固定顺序，如果直接写回 self.translate_enabled 会覆盖用户拖动后的顺序。
+        let previous_order = config.translate_services();
+        let requested = &self.translate_enabled;
+        let mut tr_list: Vec<String> = previous_order
+            .into_iter()
+            .filter(|key| requested.iter().any(|k| k == key))
+            .collect();
+        for key in requested {
+            if !tr_list.contains(key) {
+                tr_list.push(key.clone());
+            }
+        }
+        if tr_list.is_empty() {
+            tr_list.push("google".to_string());
+        }
         config.set("translate_service_list", json!(tr_list));
         config.set(
             "chatglm",
@@ -624,6 +636,42 @@ mod tests {
             "gemini-3.5-flash-lite"
         );
         assert_eq!(config.service_config("openai")["model"], "deepseek-chat");
+    }
+
+    #[test]
+    fn apply_preserves_custom_translate_card_order() {
+        let config = temp_config("card-order");
+        let mut form = SettingsForm::from_config(&config);
+        // 模拟设置页固定顺序收集出来的 translate_enabled：不能覆盖已有配置顺序。
+        config.set(
+            "translate_service_list",
+            json!(["ecdict", "geminipro", "google"]),
+        );
+        form.translate_enabled = vec!["google".into(), "ecdict".into(), "geminipro".into()];
+        form.apply(&config);
+        assert_eq!(
+            config.translate_services(),
+            vec!["ecdict", "geminipro", "google"]
+        );
+
+        // 开关切换：停用 gemini 后保留 ecdict/google 的相对顺序。
+        form.translate_enabled = vec!["google".into(), "ecdict".into()];
+        form.apply(&config);
+        assert_eq!(config.translate_services(), vec!["ecdict", "google"]);
+
+        // 新启用的服务追加在末尾，不打乱已有顺序。
+        form.translate_enabled = vec!["chatglm".into(), "google".into(), "ecdict".into()];
+        form.apply(&config);
+        assert_eq!(
+            config.translate_services(),
+            vec!["ecdict", "google", "chatglm"]
+        );
+        // 重新从磁盘加载配置（重启软件）后顺序仍然保留。
+        let reloaded = Config::load_from(config.path().clone());
+        assert_eq!(
+            reloaded.translate_services(),
+            vec!["ecdict", "google", "chatglm"]
+        );
     }
 
     #[test]

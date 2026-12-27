@@ -2041,6 +2041,27 @@ impl TranslateApp {
         }
     }
 
+    pub(crate) fn reorder_translate_card(
+        &mut self,
+        from_key: &str,
+        to_key: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if !ocri_core::reorder_vec_by_key(&mut self.cards, from_key, to_key, |card| {
+            card.instance_key.as_str()
+        }) {
+            return;
+        }
+        let order: Vec<String> = self
+            .cards
+            .iter()
+            .map(|card| card.instance_key.clone())
+            .collect();
+        self.config
+            .set("translate_service_list", serde_json::json!(order));
+        cx.notify();
+    }
+
     fn swap_languages(&mut self, cx: &mut Context<Self>) {
         self.request_close_lang_menu();
         let old_from = if self.from == "auto" {
