@@ -224,7 +224,7 @@ mod windows_impl {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        if code >= 0 && !lparam.is_null() {
+        if code >= 0 && lparam != 0 {
             let msg = wparam as u32;
             if matches!(
                 msg,
