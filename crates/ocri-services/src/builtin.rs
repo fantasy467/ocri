@@ -355,6 +355,28 @@ fn extract_batch_text(v: &Value) -> String {
 }
 
 // ---------- Gemini ----------
+const DEFAULT_GEMINI_MODEL: &str = "gemini-3.5-flash-lite";
+const DEFAULT_GEMINI_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
+
+fn gemini_endpoint(base: &str, model: &str) -> String {
+    let base = base.trim().trim_end_matches('/');
+    if base.ends_with(":generateContent") {
+        return base.to_string();
+    }
+    let model = model.trim().trim_matches('/');
+    let model = if model.is_empty() {
+        DEFAULT_GEMINI_MODEL
+    } else {
+        model
+    };
+    let model_path = if model.starts_with("models/") {
+        model.to_string()
+    } else {
+        format!("models/{model}")
+    };
+    format!("{base}/{model_path}:generateContent")
+}
+
 pub struct Gemini;
 
 #[async_trait]
@@ -374,20 +396,13 @@ impl TranslateService for Gemini {
         if api_key.is_empty() {
             return Err("请先在服务配置中填写 Gemini API Key".into());
         }
-        let mut path = cfg_str(
-            &ctx.config,
-            "requestPath",
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-pro",
-        );
-        if !path.starts_with("http") {
-            path = format!("https://{}", path);
+        let mut base = cfg_str(&ctx.config, "requestPath", DEFAULT_GEMINI_BASE);
+        if !base.starts_with("http") {
+            base = format!("https://{}", base);
         }
-        let path = path.trim_end_matches('/').to_string();
-        let url = format!(
-            "{}:generateContent?key={}",
-            path,
-            urlencoding::encode(&api_key)
-        );
+        let model = cfg_str(&ctx.config, "model", DEFAULT_GEMINI_MODEL);
+        let endpoint = gemini_endpoint(&base, &model);
+        let url = format!("{}?key={}", endpoint, urlencoding::encode(&api_key));
         let mut prompts = ctx
             .config
             .get("promptList")
@@ -1439,5 +1454,74 @@ mod tests {
                 .as_str(),
             "https://example.com/v1/chat/completions"
         );
+    }
+
+    #[test]
+    fn gemini_endpoint_uses_configured_model() {
+        assert_eq!(
+            gemini_endpoint("https://generativelanguage.googleapis.com/v1beta", "gemini-3.5-flash-lite"),
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+        );
+        assert_eq!(
+            gemini_endpoint("https://generativelanguage.googleapis.com/v1beta/", "models/gemini-3.5-flash-lite"),
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+        );
+        assert_eq!(
+            gemini_endpoint("https://proxy.example.com/v1beta", ""),
+            "https://proxy.example.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+        );
+        assert_eq!(
+            gemini_endpoint(
+                "https://proxy.example.com/custom:generateContent",
+                "ignored"
+            ),
+            "https://proxy.example.com/custom:generateContent"
+        );
+    }
+
+    #[tokio::test]
+    async fn gemini_sends_selected_model_in_request_url() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 65536];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            assert!(
+                req.starts_with(
+                    "POST /v1beta/models/gemini-3.5-flash-lite:generateContent?key=test-key "
+                ),
+                "request line: {}",
+                req.lines().next().unwrap_or("")
+            );
+            let body = r#"{"candidates":[{"content":{"parts":[{"text":"你好"}]}}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+        let client = HttpClient::new().unwrap();
+        let ctx = TranslateContext {
+            config: json!({
+                "apiKey": "test-key",
+                "model": "gemini-3.5-flash-lite",
+                "requestPath": format!("http://{}/v1beta", addr)
+            }),
+            detect: None,
+        };
+        let result = Gemini
+            .translate(&client, "hello", "en", "zh_cn", &ctx)
+            .await
+            .unwrap();
+        server.join().unwrap();
+        match result.data {
+            TranslateData::Text(text) => assert_eq!(text, "你好"),
+            _ => panic!("expected text"),
+        }
     }
 }

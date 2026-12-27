@@ -248,7 +248,7 @@ impl SettingsForm {
             chatglm_key: cfg_str(config, "chatglm", "apiKey", ""),
             chatglm_model: cfg_str(config, "chatglm", "model", "glm-4-flash"),
             gemini_key: cfg_str(config, "geminipro", "apiKey", ""),
-            gemini_model: cfg_str(config, "geminipro", "model", "gemini-2.5-flash"),
+            gemini_model: cfg_str(config, "geminipro", "model", "gemini-3.5-flash-lite"),
             openai_base: cfg_str(config, "openai", "requestPath", "https://api.openai.com/v1"),
             openai_key: cfg_str(config, "openai", "apiKey", ""),
             openai_model: cfg_str(config, "openai", "model", "gpt-4o-mini"),
