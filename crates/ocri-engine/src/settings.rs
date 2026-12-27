@@ -246,13 +246,20 @@ impl SettingsForm {
             custom_http_body: cfg_str(config, "custom_http_ocr", "bodyTemplate", ""),
             custom_http_path: cfg_str(config, "custom_http_ocr", "textPath", ""),
             chatglm_key: cfg_str(config, "chatglm", "apiKey", ""),
-            chatglm_model: cfg_str(config, "chatglm", "model", "glm-4-flash"),
+            chatglm_model: cfg_str(config, "chatglm", "model", "glm-4.7-flash"),
             gemini_key: cfg_str(config, "geminipro", "apiKey", ""),
             gemini_model: cfg_str(config, "geminipro", "model", "gemini-3.5-flash-lite"),
             openai_base: cfg_str(config, "openai", "requestPath", "https://api.openai.com/v1"),
             openai_key: cfg_str(config, "openai", "apiKey", ""),
             openai_model: cfg_str(config, "openai", "model", "gpt-4o-mini"),
-            deepl_key: cfg_str(config, "deepl", "apiKey", ""),
+            deepl_key: {
+                let auth = cfg_str(config, "deepl", "authKey", "");
+                if auth.trim().is_empty() {
+                    cfg_str(config, "deepl", "apiKey", "")
+                } else {
+                    auth
+                }
+            },
             custom_translate: load_custom_translate(config),
             custom_ocr: load_custom_ocr(config),
             hotkey: config.string("ocr_hotkey", DEFAULT_HOTKEY),
@@ -378,7 +385,10 @@ impl SettingsForm {
             "deepl",
             json!({
                 "instanceName": "DeepL",
-                "apiKey": self.deepl_key,
+                // 统一走官方 API：适配器同时兼容旧配置里的 authKey / apiKey。
+                "type": "api",
+                "apiKey": self.deepl_key.trim(),
+                "authKey": self.deepl_key.trim(),
             }),
         );
         let custom_tr_json: Vec<serde_json::Value> = self
@@ -582,6 +592,40 @@ mod tests {
         assert_eq!(config.translate_services(), vec!["google"]);
         assert_eq!(config.string("ocr_hotkey", ""), DEFAULT_HOTKEY);
     }
+    #[test]
+    fn deepl_and_chatglm_form_roundtrip() {
+        let config = temp_config("ai-services");
+        let mut form = SettingsForm::from_config(&config);
+        assert_eq!(form.chatglm_model, "glm-4.7-flash");
+        form.deepl_key = "sk-deepl:fx".into();
+        form.chatglm_key = "id123.secret456".into();
+        form.chatglm_model = "glm-4.7-flash".into();
+        form.gemini_key = "gem-key".into();
+        form.gemini_model = "gemini-3.5-flash-lite".into();
+        form.openai_base = "https://api.deepseek.com/v1".into();
+        form.openai_key = "sk-openai".into();
+        form.openai_model = "deepseek-chat".into();
+        form.translate_enabled = vec![
+            "chatglm".into(),
+            "geminipro".into(),
+            "openai".into(),
+            "deepl".into(),
+        ];
+        form.apply(&config);
+        let loaded = SettingsForm::from_config(&config);
+        assert_eq!(form, loaded);
+        let deepl = config.service_config("deepl");
+        assert_eq!(deepl["type"], "api");
+        assert_eq!(deepl["authKey"], "sk-deepl:fx");
+        assert_eq!(deepl["apiKey"], "sk-deepl:fx");
+        assert_eq!(config.service_config("chatglm")["model"], "glm-4.7-flash");
+        assert_eq!(
+            config.service_config("geminipro")["model"],
+            "gemini-3.5-flash-lite"
+        );
+        assert_eq!(config.service_config("openai")["model"], "deepseek-chat");
+    }
+
     #[test]
     fn custom_translate_and_ocr_instances_roundtrip() {
         let config = temp_config("custom-services");

@@ -1,11 +1,8 @@
 use crate::{TranslateContext, TranslateService};
 use async_trait::async_trait;
-use base64::Engine as _;
-use hmac::{Hmac, Mac};
 use ocri_core::{TranslateData, TranslateResult};
 use ocri_net::{HttpClient, NetError};
 use serde_json::{json, Value};
-use sha2::Sha256;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn translate_result_text(r: &TranslateResult) -> String {
@@ -50,6 +47,66 @@ fn schema_of(service: &str, key: &str) -> String {
         "nb_no" | "nn_no" => "no".into(),
         other => other.into(),
     }
+}
+
+/// DeepL 官方 API 的语言编码与 Google 通用编码不同：目标语言要求区域码
+/// （如 EN-US / PT-PT / ZH-HANS），源语言需要通用大写码（EN / ZH / JA ...）。
+fn deepl_lang(key: &str, target: bool) -> String {
+    match key {
+        "zh_cn" => {
+            if target {
+                "ZH-HANS".into()
+            } else {
+                "ZH".into()
+            }
+        }
+        "zh_tw" => {
+            if target {
+                "ZH-HANT".into()
+            } else {
+                "ZH".into()
+            }
+        }
+        "en" => {
+            if target {
+                "EN-US".into()
+            } else {
+                "EN".into()
+            }
+        }
+        "pt_pt" | "pt" => "PT-PT".into(),
+        "pt_br" => "PT-BR".into(),
+        "nb_no" | "nn_no" => "NB".into(),
+        other => other.to_ascii_uppercase(),
+    }
+}
+
+fn deepl_endpoint(key: &str) -> &'static str {
+    if key.trim().ends_with(":fx") {
+        "https://api-free.deepl.com/v2/translate"
+    } else {
+        "https://api.deepl.com/v2/translate"
+    }
+}
+
+fn deepl_api_settings(cfg: &Value) -> (String, String) {
+    let auth_key = cfg_str(cfg, "authKey", "").trim().to_string();
+    let api_key = if auth_key.is_empty() {
+        cfg_str(cfg, "apiKey", "").trim().to_string()
+    } else {
+        auth_key
+    };
+    let configured_type = cfg_str(cfg, "type", "").trim().to_ascii_lowercase();
+    let kind = if configured_type.is_empty() {
+        if api_key.is_empty() {
+            "free".to_string()
+        } else {
+            "api".to_string()
+        }
+    } else {
+        configured_type
+    };
+    (api_key, kind)
 }
 
 fn replace_placeholders(v: &mut Value, text: &str, from: &str, to: &str, detect: &str) {
@@ -392,7 +449,7 @@ impl TranslateService for Gemini {
         to: &str,
         ctx: &TranslateContext,
     ) -> Result<TranslateResult, String> {
-        let api_key = cfg_str(&ctx.config, "apiKey", "");
+        let api_key = cfg_str(&ctx.config, "apiKey", "").trim().to_string();
         if api_key.is_empty() {
             return Err("请先在服务配置中填写 Gemini API Key".into());
         }
@@ -400,7 +457,9 @@ impl TranslateService for Gemini {
         if !base.starts_with("http") {
             base = format!("https://{}", base);
         }
-        let model = cfg_str(&ctx.config, "model", DEFAULT_GEMINI_MODEL);
+        let model = cfg_str(&ctx.config, "model", DEFAULT_GEMINI_MODEL)
+            .trim()
+            .to_string();
         let endpoint = gemini_endpoint(&base, &model);
         let url = format!("{}?key={}", endpoint, urlencoding::encode(&api_key));
         let mut prompts = ctx
@@ -454,6 +513,13 @@ impl TranslateService for Gemini {
 }
 
 // ---------- OpenAI compatible ----------
+const DEFAULT_OPENAI_MODEL: &str = "gpt-4o-mini";
+const DEFAULT_CHATGLM_MODEL: &str = "glm-4.7-flash";
+
+fn chatglm_auth_header(api_key: &str) -> String {
+    format!("Bearer {}", api_key.trim())
+}
+
 pub struct OpenAiLike {
     pub name: &'static str,
     pub style: &'static str,
@@ -504,13 +570,17 @@ async fn openai_translate(
     ctx: &TranslateContext,
 ) -> Result<TranslateResult, String> {
     let service = cfg_str(&ctx.config, "service", "openai");
-    let api_key = cfg_str(&ctx.config, "apiKey", "");
-    let model = cfg_str(&ctx.config, "model", "gpt-3.5-turbo");
+    let api_key = cfg_str(&ctx.config, "apiKey", "").trim().to_string();
+    let model = cfg_str(&ctx.config, "model", DEFAULT_OPENAI_MODEL)
+        .trim()
+        .to_string();
     let mut path = cfg_str(
         &ctx.config,
         "requestPath",
         "https://api.openai.com/v1/chat/completions",
-    );
+    )
+    .trim()
+    .to_string();
     if !path.starts_with("http") {
         path = format!("https://{}", path);
     }
@@ -580,25 +650,6 @@ async fn openai_translate(
     }
 }
 
-fn zhipu_jwt(api_key: &str) -> Result<String, String> {
-    let (id, secret) = api_key
-        .split_once('.')
-        .ok_or_else(|| "智谱 AI Key 需要 id.secret 格式".to_string())?;
-    let now_ms = now_millis();
-    let header = json!({"alg":"HS256","sign_type":"SIGN"});
-    let payload = json!({"api_key": id, "exp": now_ms / 1000 + 60, "timestamp": now_ms});
-    let enc = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    let signing_input = format!(
-        "{}.{}",
-        enc.encode(header.to_string()),
-        enc.encode(payload.to_string())
-    );
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).map_err(|e| e.to_string())?;
-    mac.update(signing_input.as_bytes());
-    let sig = enc.encode(mac.finalize().into_bytes());
-    Ok(format!("{}.{}", signing_input, sig))
-}
-
 async fn chatglm_translate(
     client: &HttpClient,
     text: &str,
@@ -606,11 +657,13 @@ async fn chatglm_translate(
     to: &str,
     ctx: &TranslateContext,
 ) -> Result<TranslateResult, String> {
-    let api_key = cfg_str(&ctx.config, "apiKey", "");
+    let api_key = cfg_str(&ctx.config, "apiKey", "").trim().to_string();
     if !api_key.contains('.') {
         return Err("API Key 格式无效（智谱 AI 需要 id.secret）".into());
     }
-    let model = cfg_str(&ctx.config, "model", "glm-4-flash");
+    let model = cfg_str(&ctx.config, "model", DEFAULT_CHATGLM_MODEL)
+        .trim()
+        .to_string();
     let mut prompts = ctx
         .config
         .get("promptList")
@@ -629,10 +682,11 @@ async fn chatglm_translate(
         "stream": false,
         "thinking": {"type": "disabled"}
     });
-    let token = zhipu_jwt(&api_key).map_err(|e| format!("API Key 无效：{}", e))?;
+    // 智谱开放平台当前标准鉴权为直接使用 API Key 作为 Bearer Token；
+    // 不再自行签发 JWT（旧实现的 exp/秒级时间戳和缺少 Bearer 前缀都会导致 401）。
     let headers = vec![
         ("content-type", "application/json".to_string()),
-        ("authorization", token),
+        ("authorization", chatglm_auth_header(&api_key)),
     ];
     let val = client
         .send(
@@ -720,23 +774,16 @@ impl TranslateService for DeepL {
         to: &str,
         ctx: &TranslateContext,
     ) -> Result<TranslateResult, String> {
-        let kind = cfg_str(&ctx.config, "type", "free");
+        let (key, kind) = deepl_api_settings(&ctx.config);
         match kind.as_str() {
             "api" => {
-                let key = cfg_str(&ctx.config, "authKey", "");
                 if key.is_empty() {
-                    return Err("请先填写 DeepL Auth Key".into());
+                    return Err("请先填写 DeepL API Key（Authentication Key）".into());
                 }
-                let url = if key.ends_with(":fx") {
-                    "https://api-free.deepl.com/v2/translate"
-                } else if key.ends_with(":dp") {
-                    "https://api.deepl-pro.com/v2/translate"
-                } else {
-                    "https://api.deepl.com/v2/translate"
-                };
-                let mut body = json!({"text":[text], "target_lang": schema_of("deepl", to)});
+                let url = deepl_endpoint(&key);
+                let mut body = json!({"text":[text], "target_lang": deepl_lang(to, true)});
                 if from != "auto" {
-                    body["source_lang"] = json!(schema_of("deepl", from));
+                    body["source_lang"] = json!(deepl_lang(from, false));
                 }
                 let headers = vec![
                     ("content-type", "application/json".to_string()),
@@ -778,11 +825,11 @@ impl TranslateService for DeepL {
             _ => {
                 // free web JSON-RPC
                 let id = 100000u64 + (now_millis() % 800000);
-                let target = schema_of("deepl", to).chars().take(2).collect::<String>();
+                let target = deepl_lang(to, true).chars().take(2).collect::<String>();
                 let source = if from == "auto" {
                     "auto".to_string()
                 } else {
-                    schema_of("deepl", from).chars().take(2).collect::<String>()
+                    deepl_lang(from, false).chars().take(2).collect::<String>()
                 };
                 let ts = now_millis();
                 let body = json!({
@@ -1397,10 +1444,40 @@ mod tests {
     }
 
     #[test]
-    fn zhipu_jwt_has_three_parts() {
-        let token = zhipu_jwt("id123.secret456").unwrap();
-        assert_eq!(token.split('.').count(), 3);
-        assert!(zhipu_jwt("bad-key").is_err());
+    fn chatglm_uses_bearer_auth_and_current_default_model() {
+        assert_eq!(
+            chatglm_auth_header(" id123.secret456 "),
+            "Bearer id123.secret456"
+        );
+        assert_eq!(DEFAULT_CHATGLM_MODEL, "glm-4.7-flash");
+        assert_eq!(DEFAULT_OPENAI_MODEL, "gpt-4o-mini");
+    }
+
+    #[test]
+    fn deepl_reads_saved_api_key_and_maps_language_codes() {
+        let cfg = json!({ "apiKey": "sk-test:fx" });
+        let (key, kind) = deepl_api_settings(&cfg);
+        assert_eq!(key, "sk-test:fx");
+        assert_eq!(kind, "api");
+        let cfg = json!({ "authKey": "sk-old:fx", "type": "api" });
+        let (key, kind) = deepl_api_settings(&cfg);
+        assert_eq!(key, "sk-old:fx");
+        assert_eq!(kind, "api");
+        assert_eq!(deepl_lang("zh_cn", true), "ZH-HANS");
+        assert_eq!(deepl_lang("zh_cn", false), "ZH");
+        assert_eq!(deepl_lang("zh_tw", true), "ZH-HANT");
+        assert_eq!(deepl_lang("en", true), "EN-US");
+        assert_eq!(deepl_lang("en", false), "EN");
+        assert_eq!(deepl_lang("pt_pt", true), "PT-PT");
+        assert_eq!(deepl_lang("ja", true), "JA");
+        assert_eq!(
+            deepl_endpoint("sk-free:fx"),
+            "https://api-free.deepl.com/v2/translate"
+        );
+        assert_eq!(
+            deepl_endpoint("sk-pro"),
+            "https://api.deepl.com/v2/translate"
+        );
     }
 
     #[tokio::test]

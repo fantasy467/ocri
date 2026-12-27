@@ -1,6 +1,9 @@
-## 本次更新（v0.1.4）
+## 本次更新（v0.1.5）
 
-- 修复 Gemini 翻译服务没有使用设置里填写的模型名的问题：此前请求地址写死为已下线的 `gemini-pro`，无论填写什么模型都会返回 HTTP 404（接口或模型不存在）。现在会按填写的模型名请求，例如 `gemini-3.5-flash-lite`，默认模型同步更新为 `gemini-3.5-flash-lite`。
+- 智谱 AI：改用标准的 `Authorization: Bearer <API Key>` 鉴权，修复自行签发的 JWT 时间戳/缺少 Bearer 前缀导致请求失败的问题；默认模型更新为当前免费的 `glm-4.7-flash`。
+- DeepL：修复设置里填写的 API Key 没有被请求代码读取（表单写 `apiKey`，适配器只读 `authKey` 且默认走免 Key 网页通道）的问题；现在保存后走官方 API，并自动按 `:fx` 后缀区分 Free 与 Pro 端点。修正 DeepL 语言代码映射：简体中文目标 `ZH-HANS`、繁体 `ZH-HANT`、英语目标 `EN-US`、葡萄牙语 `PT-PT`/`PT-BR`、源语言使用大写码。
+- OpenAI 兼容 / 自定义 AI 服务：默认模型由过时的 `gpt-3.5-turbo` 对齐为 `gpt-4o-mini`；API Key、模型名和地址首尾空白会自动清理；补充测试确认请求体携带所选模型和 Bearer 鉴权。
+- ECDICT 服务说明改为实际的「免 Key 英汉词典与备用翻译」（优先有道词典，查不到时回退 Google / 微软），不再误写为内置离线词典。
 
 ## 下载哪个版本
 

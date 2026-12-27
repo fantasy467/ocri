@@ -1480,7 +1480,7 @@ fn build_translate_param_card(
                     div()
                         .md3e_type(TypeToken::LabelSmall)
                         .text_color(tokens.on_surface_variant)
-                        .child("内置离线英汉词典，仅支持英文单词查询，无需配置；点击下方按钮测试词典数据是否可用。")
+                        .child("免 Key 英汉词典与备用翻译：优先查询有道词典，查不到时自动回退 Google / 微软翻译；无需配置。")
                         .into_any_element(),
                 );
             }

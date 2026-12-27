@@ -1024,7 +1024,7 @@ impl TranslateApp {
             "响应文本路径，如 data.text",
         );
         let chatglm_key = mk_input(window, cx, &form.chatglm_key, "智谱 API Key（id.secret）");
-        let chatglm_model = mk_input(window, cx, &form.chatglm_model, "glm-4-flash");
+        let chatglm_model = mk_input(window, cx, &form.chatglm_model, "glm-4.7-flash");
         let gemini_key = mk_input(window, cx, &form.gemini_key, "Gemini API Key");
         let gemini_model = mk_input(window, cx, &form.gemini_model, "gemini-3.5-flash-lite");
         let openai_base = mk_input(window, cx, &form.openai_base, "https://api.openai.com/v1");

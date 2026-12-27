@@ -68,7 +68,10 @@ mod tests {
             let mut buf = [0u8; 8192];
             let n = stream.read(&mut buf).unwrap_or(0);
             let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let lower = req.to_ascii_lowercase();
             assert!(req.starts_with("POST /v1/chat/completions"));
+            assert!(lower.contains("authorization: bearer sk-test"));
+            assert!(req.contains("\"model\":\"gpt-4o-mini\""));
             let body = r#"{"choices":[{"message":{"content":"自定义服务成功"}}]}"#;
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
