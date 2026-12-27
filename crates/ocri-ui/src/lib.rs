@@ -588,7 +588,7 @@ pub(crate) struct OcrPackDownloadUi {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ServiceTestState {
     Testing,
-    Success(String),
+    Success { detail: String, elapsed_ms: u64 },
     Failed(String),
 }
 
@@ -2278,19 +2278,24 @@ impl TranslateApp {
         let config = self.config.clone();
         let key_for_task = key.clone();
         cx.spawn(async move |this, cx| {
-            let res = cx
+            let (res, elapsed_ms) = cx
                 .background_executor()
                 .spawn(async move {
-                    ui_runtime().block_on(ocri_engine::test_ocr_service(
+                    let started = Instant::now();
+                    let res = ui_runtime().block_on(ocri_engine::test_ocr_service(
                         &client,
                         &config,
                         &key_for_task,
-                    ))
+                    ));
+                    (res, started.elapsed().as_millis() as u64)
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 let state = match res {
-                    Ok(text) => ServiceTestState::Success(summarize_test_detail(&text, 36)),
+                    Ok(text) => ServiceTestState::Success {
+                        detail: summarize_test_detail(&text, 36),
+                        elapsed_ms,
+                    },
                     Err(err) => ServiceTestState::Failed(summarize_test_detail(&err, 180)),
                 };
                 app.service_tests.insert(state_key, state);
@@ -2316,19 +2321,24 @@ impl TranslateApp {
         let config = self.config.clone();
         let key_for_task = key.clone();
         cx.spawn(async move |this, cx| {
-            let res = cx
+            let (res, elapsed_ms) = cx
                 .background_executor()
                 .spawn(async move {
-                    ui_runtime().block_on(ocri_engine::test_translate_service(
+                    let started = Instant::now();
+                    let res = ui_runtime().block_on(ocri_engine::test_translate_service(
                         &client,
                         &config,
                         &key_for_task,
-                    ))
+                    ));
+                    (res, started.elapsed().as_millis() as u64)
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 let state = match res {
-                    Ok(text) => ServiceTestState::Success(summarize_test_detail(&text, 36)),
+                    Ok(text) => ServiceTestState::Success {
+                        detail: summarize_test_detail(&text, 36),
+                        elapsed_ms,
+                    },
                     Err(err) => ServiceTestState::Failed(summarize_test_detail(&err, 180)),
                 };
                 app.service_tests.insert(state_key, state);

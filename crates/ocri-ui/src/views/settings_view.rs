@@ -47,6 +47,14 @@ fn link_button(
         .render(tokens, dark, window, cx)
 }
 
+fn format_test_elapsed(elapsed_ms: u64) -> String {
+    if elapsed_ms < 1000 {
+        format!("{}ms", elapsed_ms)
+    } else {
+        format!("{:.2}s", elapsed_ms as f64 / 1000.0)
+    }
+}
+
 fn render_service_test_footer(
     id: &str,
     state: Option<&ServiceTestState>,
@@ -73,14 +81,17 @@ fn render_service_test_footer(
     if let Some(state) = state {
         let (status, color) = match state {
             ServiceTestState::Testing => ("正在测试服务…".to_string(), tokens.on_surface_variant),
-            ServiceTestState::Success(detail) => (
-                if detail.is_empty() {
-                    "测试成功".to_string()
-                } else {
-                    format!("测试成功：{detail}")
-                },
-                tokens.primary,
-            ),
+            ServiceTestState::Success { detail, elapsed_ms } => {
+                let elapsed = format_test_elapsed(*elapsed_ms);
+                (
+                    if detail.is_empty() {
+                        format!("测试成功（耗时 {elapsed}）")
+                    } else {
+                        format!("测试成功：{detail}（耗时 {elapsed}）")
+                    },
+                    tokens.primary,
+                )
+            }
             ServiceTestState::Failed(detail) => (format!("测试失败：{detail}"), tokens.error),
         };
         footer = footer.child(
