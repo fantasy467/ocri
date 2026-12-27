@@ -1941,6 +1941,28 @@ impl TranslateApp {
         display: String,
         cx: &mut Context<Self>,
     ) {
+        let lang = self.to.clone();
+        self.toggle_tts_with_lang(key, text, display, lang, cx);
+    }
+
+    /// 朗读输入框里的原文（OCR 识别结果或手动输入的文字）。
+    pub(crate) fn toggle_source_tts(&mut self, cx: &mut Context<Self>) {
+        let text = self.source_text.clone();
+        if text.trim().is_empty() {
+            return;
+        }
+        let lang = ocri_platform::tts::speech_lang_for_text(&text, &self.from);
+        self.toggle_tts_with_lang("source".to_string(), text, "原文".to_string(), lang, cx);
+    }
+
+    fn toggle_tts_with_lang(
+        &mut self,
+        key: String,
+        text: String,
+        display: String,
+        lang: String,
+        cx: &mut Context<Self>,
+    ) {
         if self
             .tts_playing
             .as_ref()
@@ -1954,7 +1976,7 @@ impl TranslateApp {
         self.stop_tts_playback();
         self.tts_seq = self.tts_seq.wrapping_add(1).max(1);
         let generation = self.tts_seq;
-        match ocri_platform::tts::speak(&text, &self.to, generation) {
+        match ocri_platform::tts::speak(&text, &lang, generation) {
             Ok(()) => {
                 self.tts_playing = Some(TtsPlayback {
                     key,

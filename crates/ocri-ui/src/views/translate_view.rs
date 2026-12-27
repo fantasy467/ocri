@@ -538,6 +538,21 @@ pub(crate) fn render(
         copy_source.icon(IconName::Copy)
     };
     let copy_source_button = copy_source.render(&tokens, dark, window, cx);
+    let source_speaking = app
+        .tts_playing
+        .as_ref()
+        .is_some_and(|active| active.key == "source");
+    let speak_source_button = Button::new("speak-source")
+        .small_icon_button()
+        .selected(source_speaking)
+        .icon(if source_speaking {
+            IconName::CircleStop
+        } else {
+            IconName::Volume2
+        })
+        .disabled(!has_source)
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_source_tts(cx)))
+        .render(&tokens, dark, window, cx);
     let clear_button = Button::new("clear")
         .small_icon_button()
         .icon(IconName::Eraser)
@@ -613,6 +628,7 @@ pub(crate) fn render(
                     h_flex()
                         .items_center()
                         .gap(px(Spacing::XXS))
+                        .child(speak_source_button)
                         .child(copy_source_button)
                         .child(clear_button)
                         .child(retranslate_button),

@@ -10,6 +10,41 @@ pub fn stop() {
     platform::stop();
 }
 
+/// 为待朗读文字选择系统语音语言：手动指定源语言时直接采用；
+/// 源语言为自动检测时按字形选择中/日/韩/俄/英，避免 OCR 出的中文被英文语音读出。
+pub fn speech_lang_for_text(text: &str, configured_from: &str) -> String {
+    let configured = configured_from.trim();
+    if !configured.is_empty() && configured != "auto" {
+        return configured.to_string();
+    }
+    let (mut kana, mut hangul, mut han, mut cyrillic, mut latin) =
+        (false, false, false, false, false);
+    for ch in text.chars() {
+        let c = ch as u32;
+        match c {
+            0x3040..=0x30FF | 0x31F0..=0x31FF => kana = true,
+            0xAC00..=0xD7AF | 0x1100..=0x11FF | 0x3130..=0x318F => hangul = true,
+            0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF => han = true,
+            0x0400..=0x04FF => cyrillic = true,
+            0x0041..=0x005A | 0x0061..=0x007A | 0x00C0..=0x024F => latin = true,
+            _ => {}
+        }
+    }
+    if kana {
+        "ja".to_string()
+    } else if hangul {
+        "ko".to_string()
+    } else if cyrillic && !latin {
+        "ru".to_string()
+    } else if han {
+        "zh_cn".to_string()
+    } else if latin {
+        "en".to_string()
+    } else {
+        "auto".to_string()
+    }
+}
+
 /// 最近一次已完成/失败/被停止的朗读代次。
 pub fn finished_generation() -> u64 {
     platform::finished_generation()
@@ -361,5 +396,22 @@ mod platform {
                 let _ = voice.SetVoice(&token);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::speech_lang_for_text;
+
+    #[test]
+    fn detects_speech_language_for_auto_source() {
+        assert_eq!(speech_lang_for_text("你好，世界", "auto"), "zh_cn");
+        assert_eq!(speech_lang_for_text("こんにちは世界", "auto"), "ja");
+        assert_eq!(speech_lang_for_text("안녕하세요", "auto"), "ko");
+        assert_eq!(speech_lang_for_text("Привет мир", "auto"), "ru");
+        assert_eq!(speech_lang_for_text("Hello OCR 2026", "auto"), "en");
+        assert_eq!(speech_lang_for_text("12345", "auto"), "auto");
+        // 手动指定源语言时尊重用户选择。
+        assert_eq!(speech_lang_for_text("hello", "fr"), "fr");
     }
 }
