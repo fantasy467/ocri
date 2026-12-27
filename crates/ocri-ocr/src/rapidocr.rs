@@ -35,7 +35,10 @@ pub fn idle_tick() {
     if !HAS_LOADED.load(Ordering::Relaxed) {
         return;
     }
-    if let Ok(mut guard) = cache().lock() {
+    // 绝不能用阻塞 lock()：识别期间后台线程正持有 CACHE 锁，本函数由 UI 轮询循环调用，
+    // 阻塞等待会把 UI 线程冻结到整次 OCR 结束（窗口无法移动、无法重绘）。
+    // 拿不到锁说明 OCR 正在运行，跳过本次空闲检查即可。
+    if let Ok(mut guard) = cache().try_lock() {
         let should_drop = guard
             .as_ref()
             .map(|loaded| loaded.last_used.elapsed() >= IDLE_UNLOAD)
@@ -139,4 +142,31 @@ impl OcrService for RapidOcrService {
 #[doc(hidden)]
 pub fn smoke_recognize_png(image: &[u8]) -> Result<String, String> {
     run_rapidocr_blocking(image)
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn idle_tick_does_not_block_while_recognition_holds_cache() {
+        // 模拟后台识别正持有 CACHE 锁：UI 线程的 idle_tick 必须立即返回。
+        let guard = cache().lock().unwrap();
+        HAS_LOADED.store(true, Ordering::Relaxed);
+        let (tx, rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let started = Instant::now();
+            idle_tick();
+            let _ = tx.send(started.elapsed());
+        });
+        let elapsed = rx
+            .recv_timeout(Duration::from_millis(250))
+            .expect("idle_tick blocked on cache lock");
+        worker.join().unwrap();
+        assert!(elapsed < Duration::from_millis(250));
+        drop(guard);
+        HAS_LOADED.store(false, Ordering::Relaxed);
+    }
 }
