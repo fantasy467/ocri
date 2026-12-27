@@ -1,5 +1,20 @@
-//! 主题配色应用图标：纯几何绘制的简洁对话气泡图标，输出带透明通道的 PNG。
+//! 主题配色应用图标：浅色扫描取景框 + Lato Black 字母 A。
 //! 静态 exe/安装包图标用默认蓝色版本；窗口与托盘图标在运行时按当前主题配色重新生成。
+//! 字母 A 的字形以 128px 高的 8 位灰度蒙版内嵌，运行时与 SDF 扫描框合成并缩放，保证小尺寸抗锯齿。
+
+const MASK_W: usize = 130;
+const MASK_H: usize = 128;
+const A_MASK: &[u8] = include_bytes!("../assets/icon_a_mask.bin");
+
+// 1024x1024 设计稿：圆角方块 + 四角扫描框 + 放大的 A。
+const GLYPH_HEIGHT: f32 = 420.0;
+const GLYPH_CENTER_Y: f32 = 516.0;
+const FRAME_L: f32 = 184.0;
+const FRAME_T: f32 = 184.0;
+const FRAME_R: f32 = 840.0;
+const FRAME_B: f32 = 840.0;
+const FRAME_ARM: f32 = 116.0;
+const FRAME_STROKE: f32 = 66.0;
 
 fn clamp01(v: f32) -> f32 {
     v.clamp(0.0, 1.0)
@@ -30,27 +45,56 @@ fn sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     (dx * dx + dy * dy).sqrt()
 }
 
-fn sd_triangle(px: f32, py: f32, a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 {
-    let cross = |p: (f32, f32), q: (f32, f32)| p.0 * q.1 - p.1 * q.0;
-    let s1 = cross((b.0 - a.0, b.1 - a.1), (px - a.0, py - a.1));
-    let s2 = cross((c.0 - b.0, c.1 - b.1), (px - b.0, py - b.1));
-    let s3 = cross((a.0 - c.0, a.1 - c.1), (px - c.0, py - c.1));
-    let inside = (s1 >= 0.0 && s2 >= 0.0 && s3 >= 0.0) || (s1 <= 0.0 && s2 <= 0.0 && s3 <= 0.0);
-    let d = sd_segment(px, py, a.0, a.1, b.0, b.1)
-        .min(sd_segment(px, py, b.0, b.1, c.0, c.1))
-        .min(sd_segment(px, py, c.0, c.1, a.0, a.1));
-    if inside {
-        -d
-    } else {
-        d
-    }
-}
-
 fn coverage(sd: f32, pixel: f32) -> f32 {
     clamp01(0.5 - sd / pixel)
 }
 
-/// 以 1024x1024 设计稿坐标绘制 RGBA 图标像素。
+fn scan_frame_sd(px: f32, py: f32) -> f32 {
+    let l = FRAME_L;
+    let t = FRAME_T;
+    let r = FRAME_R;
+    let b = FRAME_B;
+    let a = FRAME_ARM;
+    let segments = [
+        (l, t + a, l, t),
+        (l, t, l + a, t),
+        (r - a, t, r, t),
+        (r, t, r, t + a),
+        (l, b - a, l, b),
+        (l, b, l + a, b),
+        (r - a, b, r, b),
+        (r, b, r, b - a),
+    ];
+    let mut d = f32::MAX;
+    for (ax, ay, bx, by) in segments {
+        d = d.min(sd_segment(px, py, ax, ay, bx, by));
+    }
+    d - FRAME_STROKE * 0.5
+}
+
+/// 从内嵌灰度蒙版双线性采样 A 字的覆盖度（设计坐标 1024x1024）。
+fn sample_a(px: f32, py: f32) -> f32 {
+    let glyph_w = GLYPH_HEIGHT * (MASK_W as f32 / MASK_H as f32);
+    let left = 512.0 - glyph_w * 0.5;
+    let top = GLYPH_CENTER_Y - GLYPH_HEIGHT * 0.5;
+    if px < left || px > left + glyph_w || py < top || py > top + GLYPH_HEIGHT {
+        return 0.0;
+    }
+    let fx = ((px - left) / glyph_w * MASK_W as f32 - 0.5).clamp(0.0, (MASK_W - 1) as f32);
+    let fy = ((py - top) / GLYPH_HEIGHT * MASK_H as f32 - 0.5).clamp(0.0, (MASK_H - 1) as f32);
+    let x0 = fx.floor() as usize;
+    let y0 = fy.floor() as usize;
+    let x1 = (x0 + 1).min(MASK_W - 1);
+    let y1 = (y0 + 1).min(MASK_H - 1);
+    let tx = fx - x0 as f32;
+    let ty = fy - y0 as f32;
+    let at = |x: usize, y: usize| A_MASK[y * MASK_W + x] as f32 / 255.0;
+    let top_v = at(x0, y0) * (1.0 - tx) + at(x1, y0) * tx;
+    let bottom_v = at(x0, y1) * (1.0 - tx) + at(x1, y1) * tx;
+    top_v * (1.0 - ty) + bottom_v * ty
+}
+
+/// 以 1024x1024 设计稿坐标绘制 RGBA 图标像素（默认使用调色板蓝色种子色，可传入任意主题色）。
 pub fn render_icon_rgba(rgb: u32, size: u32) -> Vec<u8> {
     let size = size.max(1);
     let tile_rgb = [
@@ -64,7 +108,6 @@ pub fn render_icon_rgba(rgb: u32, size: u32) -> Vec<u8> {
         let py = (y as f32 + 0.5) * pixel;
         for x in 0..size {
             let px = (x as f32 + 0.5) * pixel;
-            // 背景圆角方块
             let tile = coverage(
                 sd_round_rect(px, py, 512.0, 512.0, 468.0, 468.0, 226.0),
                 pixel,
@@ -72,18 +115,18 @@ pub fn render_icon_rgba(rgb: u32, size: u32) -> Vec<u8> {
             if tile <= 0.0 {
                 continue;
             }
-            // 白色对话气泡外轮廓：圆角矩形 + 左下尾巴 + 圆润尾尖
-            let d_bubble = sd_round_rect(px, py, 512.0, 495.0, 290.0, 243.0, 142.0);
-            let d_tail = sd_triangle(px, py, (278.0, 700.0), (454.0, 700.0), (242.0, 846.0));
-            let d_tip = ((px - 252.0).powi(2) + (py - 852.0).powi(2)).sqrt() - 22.0;
-            let outer = coverage(d_bubble.min(d_tail).min(d_tip), pixel);
-            // 挖空气泡内部形成干净的环形气泡，再放一条短横作为文字意象
-            let cutout = coverage(
-                sd_round_rect(px, py, 512.0, 495.0, 172.0, 121.0, 72.0),
-                pixel,
-            );
-            let bar = coverage(sd_round_rect(px, py, 512.0, 520.0, 88.0, 26.0, 26.0), pixel);
-            let white = (outer * (1.0 - cutout)).max(bar);
+            let scan = coverage(scan_frame_sd(px, py), pixel);
+            // 字母蒙版来自 128px 位图，用 4x4 亚像素采样保证 16px/32px 图标也有平滑边缘。
+            let mut glyph_sum = 0.0;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let ox = ((sx as f32 + 0.5) / 4.0 - 0.5) * pixel;
+                    let oy = ((sy as f32 + 0.5) / 4.0 - 0.5) * pixel;
+                    glyph_sum += sample_a(px + ox, py + oy);
+                }
+            }
+            let glyph = glyph_sum / 16.0;
+            let white = scan.max(glyph);
             let idx = ((y * size + x) * 4) as usize;
             for c in 0..3 {
                 let v = tile_rgb[c] * (1.0 - white) + 255.0 * white;
@@ -118,10 +161,19 @@ mod tests {
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
         let rgba = render_icon_rgba(0x3A6FB0, 32);
         assert_eq!(rgba.len(), 32 * 32 * 4);
-        // 中心横条应为白色，圆角外应透明
-        let center = ((16 * 32 + 16) * 4) as usize;
-        assert_eq!(&rgba[center..center + 3], &[255, 255, 255]);
+        // 圆角外透明、方块底色不透明，并且存在白色扫描框/字母像素
         let corner = &rgba[0..4];
         assert_eq!(corner[3], 0);
+        let tile_pixel = ((15 * 32 + 16) * 4) as usize;
+        assert!(rgba[tile_pixel + 3] > 0);
+        let white_pixels = rgba
+            .chunks_exact(4)
+            .filter(|p| p[3] > 0 && p[0] > 240 && p[1] > 240 && p[2] > 240)
+            .count();
+        assert!(
+            white_pixels > 20,
+            "expected white glyph pixels, got {white_pixels}"
+        );
+        assert_eq!(A_MASK.len(), MASK_W * MASK_H);
     }
 }
