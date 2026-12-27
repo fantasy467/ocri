@@ -11,7 +11,7 @@ use crate::theme::input_mode;
 use crate::theme::tokens::{
     ColorTokens, PaletteDef, ShapeScale, Spacing, StyledTypeExt, TypeToken, PALETTES,
 };
-use crate::{HotkeyCapture, OcrEntry, TranslateApp, TranslateEntry};
+use crate::{HotkeyCapture, OcrEntry, ServiceTestState, TranslateApp, TranslateEntry};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
@@ -45,6 +45,54 @@ fn link_button(
         .label(label.to_string())
         .on_click(move |_, _, cx| cx.open_url(url))
         .render(tokens, dark, window, cx)
+}
+
+fn render_service_test_footer(
+    id: &str,
+    state: Option<&ServiceTestState>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    tokens: &ColorTokens,
+    dark: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let testing = matches!(state, Some(ServiceTestState::Testing));
+    let button_label = if testing {
+        "测试中…"
+    } else {
+        "测试服务"
+    };
+    let button = Button::new(SharedString::from(id.to_string()))
+        .text()
+        .xs()
+        .label(button_label.to_string())
+        .disabled(testing)
+        .on_click(on_click)
+        .render(tokens, dark, window, cx);
+    let mut footer = v_flex().w_full().gap(px(6.)).items_center().child(button);
+    if let Some(state) = state {
+        let (status, color) = match state {
+            ServiceTestState::Testing => ("正在测试服务…".to_string(), tokens.on_surface_variant),
+            ServiceTestState::Success(detail) => (
+                if detail.is_empty() {
+                    "测试成功".to_string()
+                } else {
+                    format!("测试成功：{detail}")
+                },
+                tokens.primary,
+            ),
+            ServiceTestState::Failed(detail) => (format!("测试失败：{detail}"), tokens.error),
+        };
+        footer = footer.child(
+            div()
+                .w_full()
+                .text_center()
+                .md3e_type(TypeToken::LabelSmall)
+                .text_color(color)
+                .child(status),
+        );
+    }
+    footer.into_any_element()
 }
 
 fn format_pack_mb(bytes: u64) -> String {
@@ -731,8 +779,19 @@ fn build_ocr_param_card(
     cx: &mut Context<TranslateApp>,
 ) -> Option<AnyElement> {
     let mut rows: Vec<AnyElement> = Vec::new();
+    let mut delete_row: Option<AnyElement> = None;
     let title: &'static str;
     match key {
+        "system" => {
+            title = "Windows 系统 OCR 参数";
+            rows.push(
+                div()
+                    .md3e_type(TypeToken::LabelSmall)
+                    .text_color(tokens.on_surface_variant)
+                    .child("使用 Windows 内置 OCR 引擎，无需填写参数；点击下方按钮可识别测试图验证系统语言包是否可用。")
+                    .into_any_element(),
+            );
+        }
         "tesseract" => {
             title = "Tesseract 参数";
             rows.push(field(
@@ -961,7 +1020,7 @@ fn build_ocr_param_card(
                     this.remove_custom_ocr(&id_click, cx);
                 }))
                 .render(tokens, dark, window, cx);
-            rows.push(
+            delete_row = Some(
                 h_flex()
                     .w_full()
                     .justify_end()
@@ -972,6 +1031,23 @@ fn build_ocr_param_card(
     }
     if rows.is_empty() {
         return None;
+    }
+    let test_state_key = format!("ocr:{key}");
+    let test_state = app.service_tests.get(&test_state_key).cloned();
+    let key_for_test = key.to_string();
+    rows.push(render_service_test_footer(
+        &format!("ocr-test-btn-{key}"),
+        test_state.as_ref(),
+        cx.listener(move |this, _, _, cx| {
+            this.test_ocr_service(key_for_test.clone(), cx);
+        }),
+        tokens,
+        dark,
+        window,
+        cx,
+    ));
+    if let Some(row) = delete_row {
+        rows.push(row);
     }
     let card = Card::outlined(tokens, dark)
         .px(px(12.))
@@ -999,7 +1075,11 @@ fn render_ocr_tab(
     let count = entries.len();
     let selected_key = app.ocr_selected.clone();
     let now = Instant::now();
-    let selected_card = build_ocr_param_card(app, tokens, dark, &selected_key, window, cx);
+    let selected_card = if app.ocr_param_open {
+        build_ocr_param_card(app, tokens, dark, &selected_key, window, cx)
+    } else {
+        None
+    };
     let mut param_wrapped: Option<AnyElement> = None;
     if let Some(card) = selected_card {
         let (opacity, y, active) = app.sample_ocr_param_reveal(now);
@@ -1133,9 +1213,17 @@ fn render_ocr_tab(
             window.focus(&focus_for_click, cx);
             if this.ocr_selected != id_click {
                 this.ocr_selected = id_click.clone();
+                this.ocr_param_open = true;
                 this.apply_settings_now(cx);
                 this.save_status = format!("OCR 已切换为 {} 并立即生效", label_click);
                 this.start_ocr_param_reveal();
+                cx.notify();
+            } else {
+                // 再次点击当前 OCR 服务：收起/展开它下面的参数、链接与测试按钮。
+                this.ocr_param_open = !this.ocr_param_open;
+                if this.ocr_param_open {
+                    this.start_ocr_param_reveal();
+                }
                 cx.notify();
             }
         }));
@@ -1148,9 +1236,16 @@ fn render_ocr_tab(
                 window.focus(&focus_for_key, cx);
                 if this.ocr_selected != id_key {
                     this.ocr_selected = id_key.clone();
+                    this.ocr_param_open = true;
                     this.apply_settings_now(cx);
                     this.save_status = format!("OCR 已切换为 {} 并立即生效", label_key);
                     this.start_ocr_param_reveal();
+                    cx.notify();
+                } else {
+                    this.ocr_param_open = !this.ocr_param_open;
+                    if this.ocr_param_open {
+                        this.start_ocr_param_reveal();
+                    }
                     cx.notify();
                 }
                 cx.stop_propagation();
@@ -1284,6 +1379,7 @@ fn build_translate_param_card(
     cx: &mut Context<TranslateApp>,
 ) -> Option<AnyElement> {
     let mut rows: Vec<AnyElement> = Vec::new();
+    let mut delete_row: Option<AnyElement> = None;
     let title;
     if let Some(ci) = entry.custom_idx {
         let custom = &app.custom_translate[ci];
@@ -1339,7 +1435,7 @@ fn build_translate_param_card(
                 this.remove_custom_translate(&id_click, cx);
             }))
             .render(tokens, dark, window, cx);
-        rows.push(
+        delete_row = Some(
             h_flex()
                 .w_full()
                 .justify_end()
@@ -1348,6 +1444,46 @@ fn build_translate_param_card(
         );
     } else {
         match entry.key.as_str() {
+            "google" => {
+                title = "谷歌翻译参数".to_string();
+                rows.push(
+                    div()
+                        .md3e_type(TypeToken::LabelSmall)
+                        .text_color(tokens.on_surface_variant)
+                        .child("免 Key 免费翻译服务，无需配置；点击下方按钮会发送测试词验证当前网络是否能正常返回翻译。")
+                        .into_any_element(),
+                );
+            }
+            "bing" => {
+                title = "微软翻译参数".to_string();
+                rows.push(
+                    div()
+                        .md3e_type(TypeToken::LabelSmall)
+                        .text_color(tokens.on_surface_variant)
+                        .child("免 Key 免费翻译服务，无需配置；点击下方按钮会发送测试词验证当前网络是否能正常返回翻译。")
+                        .into_any_element(),
+                );
+            }
+            "lingva" => {
+                title = "Lingva / 备用翻译参数".to_string();
+                rows.push(
+                    div()
+                        .md3e_type(TypeToken::LabelSmall)
+                        .text_color(tokens.on_surface_variant)
+                        .child("免 Key 备用翻译服务，无需配置；可点击下方按钮测试备用节点当前是否可用。")
+                        .into_any_element(),
+                );
+            }
+            "ecdict" => {
+                title = "ECDICT 英汉词典参数".to_string();
+                rows.push(
+                    div()
+                        .md3e_type(TypeToken::LabelSmall)
+                        .text_color(tokens.on_surface_variant)
+                        .child("内置离线英汉词典，仅支持英文单词查询，无需配置；点击下方按钮测试词典数据是否可用。")
+                        .into_any_element(),
+                );
+            }
             "chatglm" => {
                 title = "智谱 AI 参数".to_string();
                 rows.push(field("chatglm-key", &app.chatglm_key, tokens, window, cx));
@@ -1416,6 +1552,23 @@ fn build_translate_param_card(
     if rows.is_empty() {
         return None;
     }
+    let test_state_key = format!("tr:{}", entry.key);
+    let test_state = app.service_tests.get(&test_state_key).cloned();
+    let key_for_test = entry.key.clone();
+    rows.push(render_service_test_footer(
+        &format!("tr-test-btn-{}", entry.key),
+        test_state.as_ref(),
+        cx.listener(move |this, _, _, cx| {
+            this.test_translate_service(key_for_test.clone(), cx);
+        }),
+        tokens,
+        dark,
+        window,
+        cx,
+    ));
+    if let Some(row) = delete_row {
+        rows.push(row);
+    }
     let card = Card::outlined(tokens, dark)
         .px(px(12.))
         .py(px(10.))
@@ -1451,8 +1604,8 @@ fn render_translate_tab(
 
     let mut param_frames: HashMap<String, (f32, f32)> = HashMap::new();
     let mut any_param_active = false;
-    for (idx, entry) in entries.iter().enumerate() {
-        if enabled_for(idx) && translate_has_params(entry) {
+    for entry in entries.iter() {
+        if app.tr_param_open.contains(&entry.key) {
             if let Some((opacity, y, active)) = app.sample_param_reveal(&entry.key, now) {
                 param_frames.insert(entry.key.clone(), (opacity, y));
                 any_param_active |= active;
@@ -1502,9 +1655,12 @@ fn render_translate_tab(
                 }
                 let enabled_now = this.tr_toggles.get(idx).map(|(_, v)| *v).unwrap_or(false);
                 this.apply_settings_now(cx);
+                // 开启时自动展开带参数的配置；关闭开关时收回配置，和 OCR 再次点击收起保持同一套观感。
                 if enabled_now && translate_has_params(&this.tr_entries[idx]) {
+                    this.tr_param_open.insert(key_for_click.clone());
                     this.start_param_reveal(&key_for_click);
-                } else {
+                } else if !enabled_now {
+                    this.tr_param_open.remove(&key_for_click);
                     this.stop_param_reveal(&key_for_click);
                 }
                 this.save_status = format!(
@@ -1547,17 +1703,36 @@ fn render_translate_tab(
                     .bg(tokens.on_surface.opacity(hover_alpha)),
             );
         }
-        let hover_for_event = hover_state.clone();
-        row = row
+        let key_for_toggle = key.clone();
+        let label_area = div()
+            .id(SharedString::from(format!("tr-label-{key}")))
+            .flex_1()
+            .h_full()
+            .min_w(px(0.))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                // 点击服务名称：展开/收起它下面的参数、链接与测试按钮，不改变启用开关。
+                if this.tr_param_open.contains(&key_for_toggle) {
+                    this.tr_param_open.remove(&key_for_toggle);
+                    this.stop_param_reveal(&key_for_toggle);
+                } else {
+                    this.tr_param_open.insert(key_for_toggle.clone());
+                    this.start_param_reveal(&key_for_toggle);
+                }
+                cx.notify();
+            }))
             .child(
                 div()
-                    .flex_1()
-                    .min_w(px(0.))
                     .truncate()
                     .md3e_type(TypeToken::TitleSmall)
                     .text_color(tokens.on_surface)
                     .child(label_text.clone()),
-            )
+            );
+        let hover_for_event = hover_state.clone();
+        row = row
+            .child(label_area)
             .child(switch)
             .on_hover(move |hovered, w, cx| {
                 let t = Instant::now();
@@ -1565,7 +1740,7 @@ fn render_translate_tab(
                 w.refresh();
             });
         let mut entry_el = v_flex().w_full().gap(px(2.)).child(row);
-        if on && translate_has_params(entry) {
+        if app.tr_param_open.contains(&key) {
             if let Some(card) = build_translate_param_card(app, tokens, dark, entry, window, cx) {
                 let card = if let Some((opacity, y)) = param_frames.get(&key).copied() {
                     div()

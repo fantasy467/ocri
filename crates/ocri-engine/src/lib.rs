@@ -4,6 +4,7 @@
 
 mod client;
 mod ocr;
+mod selftest;
 mod services;
 mod settings;
 
@@ -11,6 +12,7 @@ pub use client::{client_from_config, try_client_from_config, HttpClient};
 pub use ocr::{recognize_chain, OcrOutcome};
 pub use ocri_ocr::packages as ocr_packs;
 pub use ocri_ocr::rapidocr::idle_tick as rapidocr_idle_tick;
+pub use selftest::{test_ocr_service, test_translate_service};
 pub use services::{idle_cards, service_display, translate_one, ServiceCardMeta};
 pub use settings::{
     toggle_states, CustomOcrForm, CustomTranslateForm, SaveReport, SettingsForm, DEFAULT_HOTKEY,

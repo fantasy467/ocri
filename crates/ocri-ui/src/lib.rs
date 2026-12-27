@@ -14,7 +14,7 @@ use ocri_engine::{
     client_from_config, idle_cards, recognize_chain, translate_one, CustomOcrForm,
     CustomTranslateForm, HttpClient, SettingsForm, DEFAULT_HOTKEY,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -585,6 +585,24 @@ pub(crate) struct OcrPackDownloadUi {
     pub(crate) phase: OcrPackPhase,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ServiceTestState {
+    Testing,
+    Success(String),
+    Failed(String),
+}
+
+fn summarize_test_detail(text: &str, max_chars: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() > max_chars {
+        let mut short: String = flat.chars().take(max_chars).collect();
+        short.push('…');
+        short
+    } else {
+        flat
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct OcrEntry {
     pub key: String,
@@ -691,7 +709,12 @@ pub(crate) struct TranslateApp {
     pub(crate) tab_transition: TabTransition,
     pub(crate) copy_feedback: HashMap<String, CopyFeedback>,
     pub(crate) ocr_param_reveal: SectionReveal,
+    pub(crate) ocr_param_open: bool,
     pub(crate) param_reveals: HashMap<String, SectionReveal>,
+    /// 当前展开参数卡片的翻译服务；与启用开关独立，停用状态下也可展开并测试。
+    pub(crate) tr_param_open: HashSet<String>,
+    /// 设置页各服务最近一次测试状态，键为 `ocr:<服务key>` / `tr:<服务key>`。
+    pub(crate) service_tests: HashMap<String, ServiceTestState>,
     pub(crate) pressed_switch: Option<String>,
     // OCR 流程
     ocr_busy: bool,
@@ -856,7 +879,7 @@ impl TranslateApp {
                 custom_idx: None,
             })
             .collect();
-        let tr_toggles: Vec<(String, bool)> = tr_entries
+        let mut tr_toggles: Vec<(String, bool)> = tr_entries
             .iter()
             .map(|entry| {
                 (
@@ -889,6 +912,8 @@ impl TranslateApp {
                 api_key,
                 model,
             });
+            let enabled = form.translate_enabled.iter().any(|k| k == &key);
+            tr_toggles.push((key.clone(), enabled));
             tr_entries.push(TranslateEntry {
                 key,
                 label: String::new(),
@@ -937,6 +962,15 @@ impl TranslateApp {
                 custom_idx: Some(idx),
             });
         }
+        // 初次打开设置页时，保留现有习惯：已启用的带参数翻译服务默认展开；其余折叠。
+        let tr_param_open: HashSet<String> = tr_toggles
+            .iter()
+            .filter(|(key, on)| {
+                *on && (key.starts_with("openai@")
+                    || matches!(key.as_str(), "chatglm" | "geminipro" | "openai" | "deepl"))
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
         let proxy_enabled = form.proxy_enabled;
         let proxy_host = mk_input(window, cx, &form.proxy_host, "127.0.0.1");
         let proxy_port = mk_input(window, cx, &form.proxy_port, "7890");
@@ -1065,7 +1099,10 @@ impl TranslateApp {
             tab_transition: TabTransition::settled(),
             copy_feedback: HashMap::new(),
             ocr_param_reveal: SectionReveal::settled(),
+            ocr_param_open: true,
             param_reveals: HashMap::new(),
+            tr_param_open,
+            service_tests: HashMap::new(),
             pressed_switch: None,
             ocr_busy: false,
             recording_hotkey: false,
@@ -1559,6 +1596,7 @@ impl TranslateApp {
             custom_idx: Some(idx),
         });
         self.tr_toggles.push((key.clone(), true));
+        self.tr_param_open.insert(key.clone());
         self.start_param_reveal(&key);
         self.apply_settings_now(cx);
         self.save_status = format!("已添加 {} 并立即生效", name_text);
@@ -1577,6 +1615,8 @@ impl TranslateApp {
         self.tr_entries.retain(|entry| entry.key != removed.key);
         self.tr_toggles.retain(|(key, _)| key != &removed.key);
         self.param_reveals.remove(&removed.key);
+        self.tr_param_open.remove(&removed.key);
+        self.service_tests.remove(&format!("tr:{}", removed.key));
         self.apply_settings_now(cx);
         self.save_status = "已删除自定义翻译服务".to_string();
         cx.notify();
@@ -1637,6 +1677,7 @@ impl TranslateApp {
             custom_idx: Some(idx),
         });
         self.ocr_selected = key;
+        self.ocr_param_open = true;
         self.start_ocr_param_reveal();
         self.apply_settings_now(cx);
         self.save_status = format!("已添加 {} 并立即生效", name_text);
@@ -1649,9 +1690,11 @@ impl TranslateApp {
         };
         let removed = self.custom_ocr.remove(pos);
         self.ocr_entries.retain(|entry| entry.key != removed.key);
+        self.service_tests.remove(&format!("ocr:{}", removed.key));
         if self.ocr_selected == removed.key {
             self.ocr_selected = "system".to_string();
         }
+        self.ocr_param_open = true;
         self.start_ocr_param_reveal();
         self.apply_settings_now(cx);
         self.save_status = "已删除自定义 OCR 服务".to_string();
@@ -1830,6 +1873,7 @@ impl TranslateApp {
 
     /// 文本输入停止约 450ms 后自动应用；选择类控件直接调用 `apply_settings_now`。
     fn on_settings_input_changed(&mut self, cx: &mut Context<Self>) {
+        self.service_tests.clear();
         self.settings_dirty_seq = self.settings_dirty_seq.wrapping_add(1);
         let seq = self.settings_dirty_seq;
         self.save_status = "正在自动应用修改…".into();
@@ -2172,6 +2216,83 @@ impl TranslateApp {
 
     pub(crate) fn sample_tab_transition(&mut self, now: Instant) -> (f32, f32, bool) {
         self.tab_transition.sample(now)
+    }
+
+    pub(crate) fn test_ocr_service(&mut self, key: String, cx: &mut Context<Self>) {
+        let state_key = format!("ocr:{key}");
+        if matches!(
+            self.service_tests.get(&state_key),
+            Some(ServiceTestState::Testing)
+        ) {
+            return;
+        }
+        // 测试前立即应用当前输入框内容，避免 450ms 自动保存防抖导致测到旧 Key。
+        self.apply_settings_now(cx);
+        self.service_tests
+            .insert(state_key.clone(), ServiceTestState::Testing);
+        cx.notify();
+        let client = self.client.clone();
+        let config = self.config.clone();
+        let key_for_task = key.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    ui_runtime().block_on(ocri_engine::test_ocr_service(
+                        &client,
+                        &config,
+                        &key_for_task,
+                    ))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let state = match res {
+                    Ok(text) => ServiceTestState::Success(summarize_test_detail(&text, 36)),
+                    Err(err) => ServiceTestState::Failed(summarize_test_detail(&err, 180)),
+                };
+                app.service_tests.insert(state_key, state);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn test_translate_service(&mut self, key: String, cx: &mut Context<Self>) {
+        let state_key = format!("tr:{key}");
+        if matches!(
+            self.service_tests.get(&state_key),
+            Some(ServiceTestState::Testing)
+        ) {
+            return;
+        }
+        self.apply_settings_now(cx);
+        self.service_tests
+            .insert(state_key.clone(), ServiceTestState::Testing);
+        cx.notify();
+        let client = self.client.clone();
+        let config = self.config.clone();
+        let key_for_task = key.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    ui_runtime().block_on(ocri_engine::test_translate_service(
+                        &client,
+                        &config,
+                        &key_for_task,
+                    ))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let state = match res {
+                    Ok(text) => ServiceTestState::Success(summarize_test_detail(&text, 36)),
+                    Err(err) => ServiceTestState::Failed(summarize_test_detail(&err, 180)),
+                };
+                app.service_tests.insert(state_key, state);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn start_ocr_param_reveal(&mut self) {
