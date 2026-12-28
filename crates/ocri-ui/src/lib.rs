@@ -1022,15 +1022,8 @@ impl TranslateApp {
                 custom_idx: Some(idx),
             });
         }
-        // 初次打开设置页时，保留现有习惯：已启用的带参数翻译服务默认展开；其余折叠。
-        let tr_param_open: HashSet<String> = tr_toggles
-            .iter()
-            .filter(|(key, on)| {
-                *on && (key.starts_with("openai@")
-                    || matches!(key.as_str(), "chatglm" | "geminipro" | "openai" | "deepl"))
-            })
-            .map(|(key, _)| key.clone())
-            .collect();
+        // 初次打开设置页时所有翻译服务参数默认折叠，用户点击服务名称后再展开。
+        let tr_param_open: HashSet<String> = HashSet::new();
         let proxy_enabled = form.proxy_enabled;
         let proxy_host = mk_input(window, cx, &form.proxy_host, "127.0.0.1");
         let proxy_port = mk_input(window, cx, &form.proxy_port, "7890");
@@ -1174,7 +1167,7 @@ impl TranslateApp {
             tab_transition: TabTransition::settled(),
             copy_feedback: HashMap::new(),
             ocr_param_reveal: SectionReveal::settled(),
-            ocr_param_open: true,
+            ocr_param_open: false,
             param_reveals: HashMap::new(),
             tr_param_open,
             service_tests: HashMap::new(),
@@ -1852,8 +1845,7 @@ impl TranslateApp {
         if self.ocr_selected == removed.key {
             self.ocr_selected = "system".to_string();
         }
-        self.ocr_param_open = true;
-        self.start_ocr_param_reveal();
+        self.ocr_param_open = false;
         self.apply_settings_now(cx);
         self.save_status = "已删除自定义 OCR 服务".to_string();
         cx.notify();
