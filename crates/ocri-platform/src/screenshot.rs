@@ -29,9 +29,6 @@ use windows_sys::Win32::Graphics::Gdi::{
     DT_SINGLELINE, DT_VCENTER, HALFTONE, MONITORINFO, MONITOR_DEFAULTTONEAREST, NULL_BRUSH,
     PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
-use windows_sys::Win32::System::Com::{
-    CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
-};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
@@ -39,10 +36,6 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus};
-use windows_sys::Win32::UI::Shell::{
-    SHBrowseForFolderW, SHGetPathFromIDListW, BIF_EDITBOX, BIF_NEWDIALOGSTYLE,
-    BIF_RETURNONLYFSDIRS, BROWSEINFOW,
-};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetAncestor,
     GetClassNameW, GetCursorPos, GetDesktopWindow, GetMessageW, GetShellWindow, GetSystemMetrics,
@@ -55,6 +48,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
     WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     WS_POPUP,
+};
+
+use windows::core::{IUnknown, PCWSTR};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx as WinCoInitializeEx, CoTaskMemFree as WinCoTaskMemFree,
+    CoUninitialize as WinCoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+};
+use windows::Win32::UI::Shell::{
+    FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, FOS_FORCEFILESYSTEM,
+    FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 
 use crate::{ScreenshotMode, ScreenshotOptions, ScreenshotOutcome};
@@ -274,54 +277,73 @@ fn copy_rgba_to_clipboard(rgba: &[u8], cw: i32, ch: i32, png: &[u8]) -> Result<(
     }
 }
 
-/// 原生「选择文件夹」对话框；在独立 STA 线程运行，避免在 GPUI 事件线程里嵌套模态消息循环导致闪退。
+/// 新版系统文件夹选择器（IFileOpenDialog + FOS_PICKFOLDERS），在独立 STA 线程运行，
+/// 避免在 GPUI 事件线程里嵌套模态消息循环导致闪退。
 pub fn pick_folder_dialog(initial_dir: &str) -> Result<String, String> {
     let initial = initial_dir.trim().to_string();
+    let initial = if initial.is_empty() {
+        default_save_dir().to_string_lossy().to_string()
+    } else {
+        initial
+    };
     let join = std::thread::Builder::new()
         .name("ocri-folder-picker".into())
-        .stack_size(1024 * 1024)
+        .stack_size(2 * 1024 * 1024)
         .spawn(move || -> Result<String, String> {
             unsafe {
-                let hr = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
-                let should_uninit = hr >= 0;
-                let result = (|| {
+                let hr = WinCoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                let should_uninit = hr.is_ok();
+                let result = (|| -> Result<String, String> {
+                    let dialog: IFileOpenDialog =
+                        CoCreateInstance(&FileOpenDialog, None::<&IUnknown>, CLSCTX_ALL)
+                            .map_err(|e| format!("创建文件夹选择窗口失败：{e}"))?;
+                    let options = dialog.GetOptions().unwrap_or_default();
+                    dialog
+                        .SetOptions(
+                            options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST,
+                        )
+                        .map_err(|e| format!("设置文件夹选择模式失败：{e}"))?;
                     let title = wide("选择截图保存目录");
-                    let mut display = vec![0u16; 520];
-                    let bi = BROWSEINFOW {
-                        hwndOwner: null_mut(),
-                        pidlRoot: null_mut(),
-                        pszDisplayName: display.as_mut_ptr(),
-                        lpszTitle: title.as_ptr(),
-                        ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX,
-                        lpfn: None,
-                        lParam: 0,
-                        iImage: 0,
-                    };
-                    let _ = &initial;
-                    let pidl = SHBrowseForFolderW(&bi);
-                    if pidl.is_null() {
-                        return Err("已取消选择目录".into());
+                    let ok_label = wide("选择此文件夹");
+                    let _ = dialog.SetTitle(PCWSTR(title.as_ptr()));
+                    let _ = dialog.SetOkButtonLabel(PCWSTR(ok_label.as_ptr()));
+                    if !initial.is_empty() {
+                        let init_w = wide(&initial);
+                        if let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(
+                            PCWSTR(init_w.as_ptr()),
+                            None::<&windows::Win32::System::Com::IBindCtx>,
+                        ) {
+                            let _ = dialog.SetFolder(&folder);
+                        }
                     }
-                    let ok = SHGetPathFromIDListW(pidl, display.as_mut_ptr());
-                    CoTaskMemFree(pidl as *const c_void);
-                    if ok == 0 {
-                        return Err("无法获取所选目录".into());
+                    match dialog.Show(None) {
+                        Ok(()) => {}
+                        Err(e) if e.code().0 == 0x800704C7u32 as i32 => {
+                            return Err("已取消选择目录".to_string());
+                        }
+                        Err(e) => return Err(format!("打开文件夹选择窗口失败：{e}")),
                     }
-                    let len = display
-                        .iter()
-                        .position(|&c| c == 0)
-                        .unwrap_or(display.len());
-                    Ok(String::from_utf16_lossy(&display[..len]))
+                    let item = dialog
+                        .GetResult()
+                        .map_err(|e| format!("获取所选文件夹失败：{e}"))?;
+                    let pw = item
+                        .GetDisplayName(SIGDN_FILESYSPATH)
+                        .map_err(|e| format!("获取文件夹路径失败：{e}"))?;
+                    let path = pw
+                        .to_string()
+                        .map_err(|_| "文件夹路径不是有效文本".to_string());
+                    WinCoTaskMemFree(Some(pw.0 as *const c_void));
+                    path
                 })();
                 if should_uninit {
-                    CoUninitialize();
+                    WinCoUninitialize();
                 }
                 result
             }
         })
-        .map_err(|e| format!("无法启动目录选择窗口：{e}"))?;
+        .map_err(|e| format!("无法启动文件夹选择窗口：{e}"))?;
     join.join()
-        .map_err(|_| "选择目录窗口异常退出".to_string())?
+        .map_err(|_| "文件夹选择窗口异常退出".to_string())?
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

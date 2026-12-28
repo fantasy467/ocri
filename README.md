@@ -4,15 +4,16 @@
 
 ## 下载
 
-每次发布同时提供两个 Windows 安装包，见本仓库的 [Releases](https://github.com/fantasy467/ocri/releases)。两者是同一个软件、功能完全相同，唯一区别是是否内置离线 OCR 引擎包：
+每次发布同时提供两个 Windows 安装包，见本仓库的 [Releases](https://github.com/fantasy467/ocri/releases)。两者是同一个软件、功能完全相同，**都内置 Windows 系统自带的本地 OCR 识别引擎（Windows 10/11 系统 OCR，开箱即用、无需联网或下载）**；唯一区别是是否额外附带 Tesseract 和 RapidOCR 两个离线 OCR 引擎包：
 
 | 安装包 | 包含内容 | 适合谁 |
 | --- | --- | --- |
-| **`Ocri-Setup-Full.exe`（完整版）** | 主程序 + Windows 系统 OCR + 全部离线 OCR 引擎：Tesseract 轻量版与 RapidOCR 增强版（PP-OCRv5 mobile + ONNX Runtime） | 想装完即用、需要在离线环境使用 OCR，不想再在软件内下载 |
-| **`Ocri-Setup-Lite.exe`（精简版）** | 主程序 + Windows 系统 OCR；Tesseract 与 RapidOCR 不随包提供 | 安装包尽量小，或只需要 Windows 系统 OCR，其他引擎以后按需下载 |
+| **`Ocri-Setup-Full.exe`（完整版）** | 主程序 + Windows 系统自带本地 OCR + 额外附带的 Tesseract 轻量版与 RapidOCR 增强版（PP-OCRv5 mobile + ONNX Runtime） | 想开箱即用，或需要在离线环境下直接使用 Tesseract/RapidOCR 而不想在软件内再下载 |
+| **`Ocri-Setup-Lite.exe`（精简版）** | 主程序 + Windows 系统自带本地 OCR（开箱即用）；不额外附带 Tesseract 与 RapidOCR 引擎包 | 安装包尽量小，或只需要 Windows 自带 OCR，其他引擎以后按需下载 |
 
-- **完整版**约32.7MB，安装时会把两个离线引擎预置到 `%APPDATA%\Ocri\ocr\`，装好后在「设置 → OCR 识别」里可直接选择 Tesseract 或 RapidOCR，无需联网下载。
-- **精简版**安装包约4.7MB，不包含任何离线 OCR 引擎；在「设置 → OCR 识别 → 离线 OCR 引擎包」中可一键下载 Tesseract 轻量版（约6.1MB，解压约15.1MB）或 RapidOCR 增强版（约22MB，解压约35.7MB），下载后自动校验 SHA-256、解压并切换为当前 OCR。
+- **两个版本都内置 Windows 系统 OCR**：它是 Windows 10/11 自带的本地识别引擎，装完即可离线识别，不需要联网，也不需要额外下载或配置任何引擎包。
+- **完整版**约33MB，额外预置 Tesseract 与 RapidOCR 两个离线引擎包到 `%APPDATA%\Ocri\ocr\`，装好后在「设置 → OCR 识别」里可直接选择 Tesseract 或 RapidOCR，无需联网下载。
+- **精简版**安装包约4.7MB，只是不额外附带 Tesseract 与 RapidOCR 这两个可选引擎包，**并不是没有离线 OCR**；Windows 系统 OCR 照常可用，也可以在「设置 → OCR 识别 → 离线 OCR 引擎包」中按需一键下载 Tesseract 轻量版（约6.1MB，解压约15.1MB）或 RapidOCR 增强版（约22MB，解压约35.7MB），下载后自动校验 SHA-256、解压并切换为当前 OCR。
 - 两个版本共用同一安装目录、配置与快捷键，安装另一个版本可直接覆盖切换；完整版已安装的离线包会保留在用户配置目录，供程序继续使用。
 - 在线 OCR 服务（OCR.space、百度 OCR、腾讯云 OCR、Azure AI Vision、Google Cloud Vision、自定义视觉/HTTP OCR）两版都提供入口，使用时需要联网并填写自己的 Key 或接口地址，不随安装包内置。
 - 首次安装后默认启用开机自启动与全局快捷键 `Alt+Shift+O`。
@@ -20,7 +21,7 @@
 ## 功能
 
 - **截图 OCR 与翻译**：全屏选区截图 → OCR → 自动复制到剪贴板并回填翻译；默认全局快捷键 `Alt+Shift+O`，可在设置页点击输入框直接录制新组合键。
-- **OCR 单选，多翻译并行**：默认使用 Windows 系统 OCR；完整版可直接使用 Tesseract 与 RapidOCR，精简版可在软件内下载离线引擎包；同时支持 OCR.space、百度 OCR、腾讯云 OCR、Azure AI Vision、Google Cloud Vision 以及自定义视觉/HTTP OCR。翻译卡片并行返回，互不阻塞。
+- **OCR 单选，多翻译并行**：默认使用 Windows 自带的系统 OCR（本地离线识别，开箱即用、无需下载）；完整版可直接使用额外附带的 Tesseract 与 RapidOCR，精简版可在软件内按需下载这两个引擎包；同时支持 OCR.space、百度 OCR、腾讯云 OCR、Azure AI Vision、Google Cloud Vision 以及自定义视觉/HTTP OCR。翻译卡片并行返回，互不阻塞。
 - **离线 OCR 引擎包**：设置 → OCR 识别 → 离线 OCR 引擎包，可按需下载：
   - **Tesseract 轻量版**：MSVC 精简引擎 + 简体中文/英文 fast 模型，体积小，适合离线基础识别；
   - **RapidOCR 增强版**：PP-OCRv5 mobile + ONNX Runtime，中英混排、小字与多字体截图识别效果最好。
@@ -67,7 +68,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1
 
 脚本会下载并校验两个固定版本的离线 OCR 引擎包到 `ocr-bundled/`，然后调用 `installer/ocri.nsi` 分别生成：
 
-- `Ocri-Setup-Lite.exe`：不带离线 OCR 引擎包；
+- `Ocri-Setup-Lite.exe`：不带额外的 Tesseract/RapidOCR 离线引擎包（仍包含 Windows 系统自带的本地 OCR）；
 - `Ocri-Setup-Full.exe`：通过 `/DFULL_EDITION` 把 `ocr-bundled/` 中的 Tesseract 与 RapidOCR 一并打包。
 
 CI 为 `.github/workflows/rust-windows.yml`，每次在 Windows runner 上执行格式检查、单测、Release 构建、精简版与完整版安装包构建，并上传两个安装包工件。推送 `v*` 标签时，CI 会自动创建对应的 GitHub Release，上传 `Ocri-Setup-Full.exe`、`Ocri-Setup-Lite.exe` 与 `ocri.exe`，发布说明使用 `.github/RELEASE_BODY.md` 中的版本区别说明。

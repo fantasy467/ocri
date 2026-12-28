@@ -2074,72 +2074,37 @@ fn render_donate_modal(
     let close_btn = Button::new("donate-close")
         .text()
         .xs()
+        .height(24.0)
         .label("关闭")
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.donate_open = false;
-            cx.notify();
-        }))
+        .on_click(cx.listener(|this, _, window, cx| this.close_donate(window, cx)))
         .render(tokens, dark, window, cx);
-    let alipay = v_flex()
-        .flex_1()
-        .min_w(px(0.))
-        .items_center()
-        .gap(px(8.))
-        .child(
-            div()
-                .w_full()
-                .h(px(270.))
-                .rounded(px(12.))
-                .overflow_hidden()
-                .bg(tokens.surface_container_lowest)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    img("ocri/donate/alipay.png")
-                        .w_full()
-                        .h_full()
-                        .object_fit(ObjectFit::Contain),
-                ),
-        )
-        .child(
-            div()
-                .md3e_type(TypeToken::LabelMedium)
-                .text_color(tokens.on_surface)
-                .child("支付宝"),
-        );
-    let wechat = v_flex()
-        .flex_1()
-        .min_w(px(0.))
-        .items_center()
-        .gap(px(8.))
-        .child(
-            div()
-                .w_full()
-                .h(px(270.))
-                .rounded(px(12.))
-                .overflow_hidden()
-                .bg(tokens.surface_container_lowest)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    img("ocri/donate/wechat.png")
-                        .w_full()
-                        .h_full()
-                        .object_fit(ObjectFit::Contain),
-                ),
-        )
-        .child(
-            div()
-                .md3e_type(TypeToken::LabelMedium)
-                .text_color(tokens.on_surface)
-                .child("微信支付"),
-        );
+    let qr_block = |src: &'static str, label: &str| {
+        v_flex()
+            .w_full()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .w(px(300.))
+                    .h(px(300.))
+                    .rounded(px(16.))
+                    .overflow_hidden()
+                    .bg(tokens.surface_container_lowest)
+                    .border(px(1.))
+                    .border_color(tokens.outline_variant)
+                    .child(img(src).w_full().h_full().object_fit(ObjectFit::Contain)),
+            )
+            .child(
+                div()
+                    .md3e_type(TypeToken::LabelMedium)
+                    .text_color(tokens.on_surface)
+                    .child(label.to_string()),
+            )
+    };
     let card = v_flex()
         .w(relative(0.94))
-        .max_w(px(620.))
-        .gap(px(12.))
+        .max_w(px(420.))
+        .gap(px(10.))
         .p(px(18.))
         .rounded(px(18.))
         .bg(tokens.surface_container_high)
@@ -2163,18 +2128,14 @@ fn render_donate_modal(
         )
         .child(
             div()
+                .w_full()
+                .text_center()
                 .md3e_type(TypeToken::LabelSmall)
                 .text_color(tokens.on_surface_variant)
                 .child("如果 Ocri 对你有帮助，欢迎扫码赞赏支持。"),
         )
-        .child(
-            h_flex()
-                .w_full()
-                .items_start()
-                .gap(px(14.))
-                .child(alipay)
-                .child(wechat),
-        )
+        .child(qr_block("ocri/donate/alipay.png", "支付宝"))
+        .child(qr_block("ocri/donate/wechat.png", "微信支付"))
         .child(
             div()
                 .w_full()
@@ -2292,13 +2253,11 @@ pub(crate) fn render(
         .child(animated_tab_content);
 
     let donate_button = Button::new("settings-donate")
-        .tonal()
+        .text()
         .xs()
+        .height(24.0)
         .label("赞赏")
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.donate_open = true;
-            cx.notify();
-        }))
+        .on_click(cx.listener(|this, _, window, cx| this.open_donate(window, cx)))
         .render(&tokens, dark, window, cx);
     let version_footer = h_flex()
         .w_full()
@@ -2355,8 +2314,7 @@ pub(crate) fn render(
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             if this.donate_open {
                 if event.keystroke.key.as_str() == "escape" {
-                    this.donate_open = false;
-                    cx.notify();
+                    this.close_donate(window, cx);
                 }
                 cx.stop_propagation();
                 return;
