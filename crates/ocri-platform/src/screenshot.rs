@@ -488,7 +488,7 @@ unsafe fn validated_window_rect(
     let mut pid: u32 = 0;
     GetWindowThreadProcessId(hwnd, &mut pid);
     if pid == own_pid {
-        // 主窗口在“截图时保留 Ocri 窗口”模式下允许被选中；选区覆层/贴图窗仍跳过。
+        // 允许选中 Ocri 主窗口本身；选区覆层/贴图窗仍跳过。
         let title = wide("Ocri");
         let main = FindWindowW(null(), title.as_ptr());
         if main.is_null() || hwnd != main {

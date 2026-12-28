@@ -758,7 +758,6 @@ pub(crate) struct TranslateApp {
     pub(crate) pin_hotkey_text: String,
     pub(crate) hotkey_target: HotkeySlot,
     pub(crate) screenshot_enabled: bool,
-    pub(crate) screenshot_include_self: bool,
     screenshot_save_dir_input: Entity<InputState>,
     pub(crate) open_lang_menu: Option<LangMenuSide>,
     pub(crate) menu_anim: LangMenuAnim,
@@ -864,11 +863,9 @@ fn spawn_capture_worker(
     config: Config,
 ) {
     std::thread::spawn(move || {
-        // OCR 始终隐藏主窗口；截图/贴图默认隐藏，方便截取窗口后的内容；
-        // 开启「截图时保留 Ocri 窗口」后保留主窗口，可直接框选 Ocri 窗口本身。
-        let keep_main = mode != ocri_platform::ScreenshotMode::Ocr
-            && config.bool("screenshot_include_self", false);
-        if !keep_main {
+        // OCR 识屏需要先隐藏主窗口；截图/贴图不隐藏也不改动主窗口：
+        // 已隐藏的保持隐藏，已显示的保持显示并可直接框选 Ocri 窗口本身，截图结束后也不会弹回。
+        if mode == ocri_platform::ScreenshotMode::Ocr {
             let visible = ocri_platform::main_window_is_visible();
             ocri_platform::minimize_main_window();
             if visible {
@@ -1110,7 +1107,6 @@ impl TranslateApp {
         let screenshot_hotkey_text = form.screenshot_hotkey.clone();
         let pin_hotkey_text = form.pin_hotkey.clone();
         let screenshot_enabled = form.screenshot_enabled;
-        let screenshot_include_self = form.screenshot_include_self;
         let focus_handle = cx.focus_handle();
         let (tx, rx) = std::sync::mpsc::channel::<UiEvent>();
         let mut this = Self {
@@ -1177,7 +1173,6 @@ impl TranslateApp {
             pin_hotkey_text,
             hotkey_target: HotkeySlot::Ocr,
             screenshot_enabled,
-            screenshot_include_self,
             screenshot_save_dir_input: screenshot_save_dir_input.clone(),
             open_lang_menu: None,
             menu_anim: LangMenuAnim::settled(),
@@ -1702,7 +1697,6 @@ impl TranslateApp {
             .collect();
         form.hotkey = self.hotkey_text.clone();
         form.screenshot_enabled = self.screenshot_enabled;
-        form.screenshot_include_self = self.screenshot_include_self;
         form.screenshot_hotkey = self.screenshot_hotkey_text.clone();
         form.pin_hotkey = self.pin_hotkey_text.clone();
         form.screenshot_save_dir = val(&self.screenshot_save_dir_input);

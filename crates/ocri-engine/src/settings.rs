@@ -119,7 +119,6 @@ pub struct SettingsForm {
     pub custom_ocr: Vec<CustomOcrForm>,
     pub hotkey: String,
     pub screenshot_enabled: bool,
-    pub screenshot_include_self: bool,
     pub screenshot_hotkey: String,
     pub pin_hotkey: String,
     pub screenshot_save_dir: String,
@@ -279,7 +278,6 @@ impl SettingsForm {
             custom_ocr: load_custom_ocr(config),
             hotkey: config.string("ocr_hotkey", DEFAULT_HOTKEY),
             screenshot_enabled: config.bool("screenshot_enabled", false),
-            screenshot_include_self: config.bool("screenshot_include_self", false),
             screenshot_hotkey: config.string("screenshot_hotkey", DEFAULT_SCREENSHOT_HOTKEY),
             pin_hotkey: config.string("pin_hotkey", DEFAULT_PIN_HOTKEY),
             screenshot_save_dir: config.string("screenshot_save_dir", ""),
@@ -532,10 +530,6 @@ impl SettingsForm {
         config.set("pin_hotkey", json!(pin_hotkey));
         config.set("screenshot_enabled", json!(self.screenshot_enabled));
         config.set(
-            "screenshot_include_self",
-            json!(self.screenshot_include_self),
-        );
-        config.set(
             "screenshot_save_dir",
             json!(self.screenshot_save_dir.trim()),
         );
@@ -668,9 +662,7 @@ mod tests {
         let config = temp_config("screenshot");
         let mut form = SettingsForm::from_config(&config);
         assert!(!form.screenshot_enabled);
-        assert!(!form.screenshot_include_self);
         form.screenshot_enabled = true;
-        form.screenshot_include_self = true;
         form.screenshot_hotkey = "Alt+Shift+X".into();
         form.pin_hotkey = "Alt+Shift+V".into();
         form.screenshot_save_dir = "D:\\Shots".into();
@@ -678,7 +670,6 @@ mod tests {
         let loaded = SettingsForm::from_config(&config);
         assert_eq!(form, loaded);
         assert!(loaded.screenshot_enabled);
-        assert!(loaded.screenshot_include_self);
         assert_eq!(loaded.screenshot_save_dir, "D:\\Shots");
     }
 
