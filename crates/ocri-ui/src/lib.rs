@@ -799,7 +799,7 @@ pub(crate) struct TranslateApp {
     pub(crate) service_tests: HashMap<String, ServiceTestState>,
     pub(crate) pressed_switch: Option<String>,
     pub(crate) donate_open: bool,
-    donate_prev_size: Option<(f32, f32)>,
+    pub(crate) donate_tab: usize,
     // OCR 流程
     ocr_busy: bool,
     recording_hotkey: bool,
@@ -1214,7 +1214,7 @@ impl TranslateApp {
             service_tests: HashMap::new(),
             pressed_switch: None,
             donate_open: false,
-            donate_prev_size: None,
+            donate_tab: 0,
             ocr_busy: false,
             recording_hotkey: false,
             hotkey_suspended: false,
@@ -2394,30 +2394,14 @@ impl TranslateApp {
         }
     }
 
-    pub(crate) fn open_donate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let bounds = window.window_bounds().get_bounds();
-        let w = bounds.size.width.as_f32();
-        let h = bounds.size.height.as_f32();
-        self.donate_prev_size = Some((w, h));
-        let target_w = w.max(480.0);
-        let target_h = h.max(860.0);
-        if (target_w - w).abs() > 0.5 || (target_h - h).abs() > 0.5 {
-            window.resize(size(px(target_w), px(target_h)));
-        }
+    pub(crate) fn open_donate(&mut self, cx: &mut Context<Self>) {
         self.donate_open = true;
+        self.donate_tab = 0;
         cx.notify();
     }
 
-    pub(crate) fn close_donate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_donate(&mut self, cx: &mut Context<Self>) {
         self.donate_open = false;
-        if let Some((w, h)) = self.donate_prev_size.take() {
-            let cur = window.window_bounds().get_bounds().size;
-            let cw = cur.width.as_f32();
-            let ch = cur.height.as_f32();
-            if (cw - w).abs() > 0.5 || (ch - h).abs() > 0.5 {
-                window.resize(size(px(w), px(h)));
-            }
-        }
         cx.notify();
     }
 
@@ -2428,7 +2412,7 @@ impl TranslateApp {
         self.menu_anim = LangMenuAnim::settled();
         self.pressed_switch = None;
         if self.donate_open {
-            self.close_donate(window, cx);
+            self.close_donate(cx);
         }
         self.donate_open = false;
         let input = self.source_input.clone();
