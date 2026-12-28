@@ -547,10 +547,16 @@ fn build_screenshot_options(
     let dark = config.string("app_theme", "system") == "dark";
     let palette = config.string("app_palette", DEFAULT_PALETTE_ID);
     let tokens = ColorTokens::for_palette(&palette, dark);
+    // 三种选区用不同颜色区分：OCR 识屏跟随主题主色，截图固定绿色，贴图固定橙色。
+    let accent = match mode {
+        ocri_platform::ScreenshotMode::Ocr => screenshot_accent_from_tokens(&tokens),
+        ocri_platform::ScreenshotMode::Screenshot => 0x22C55E,
+        ocri_platform::ScreenshotMode::Pin => 0xF59E0B,
+    };
     ocri_platform::ScreenshotOptions {
         mode,
         save_dir: config.string("screenshot_save_dir", ""),
-        accent: screenshot_accent_from_tokens(&tokens),
+        accent,
     }
 }
 

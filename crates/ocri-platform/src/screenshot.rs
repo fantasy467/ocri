@@ -658,10 +658,17 @@ unsafe fn paint_overlay(hwnd: HWND) {
         } else {
             s.hover_rect
         };
-        rect.map(|rect| (rect, s.options.accent))
+        rect.map(|rect| {
+            let mode_label = match s.options.mode {
+                ScreenshotMode::Ocr => "OCR",
+                ScreenshotMode::Screenshot => "截图",
+                ScreenshotMode::Pin => "贴图",
+            };
+            (rect, s.options.accent, mode_label)
+        })
     })
     .flatten();
-    if let Some(((l, t, r, b), accent)) = info {
+    if let Some(((l, t, r, b), accent, mode_label)) = info {
         if r - l > 1 && b - t > 1 {
             let pen = CreatePen(PS_SOLID, 2, rgb_to_colorref(accent));
             let old_pen = SelectObject(hdc, pen);
@@ -671,7 +678,7 @@ unsafe fn paint_overlay(hwnd: HWND) {
             SelectObject(hdc, old_pen);
             let _ = DeleteObject(pen);
             if r - l > 30 && b - t > 16 {
-                let label = format!("{} x {}", r - l, b - t);
+                let label = format!("{}  {} x {}", mode_label, r - l, b - t);
                 let wlabel = wide(&label);
                 let mut rc = RECT {
                     left: l + 4,
