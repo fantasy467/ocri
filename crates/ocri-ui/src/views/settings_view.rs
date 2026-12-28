@@ -889,15 +889,58 @@ fn render_screenshot_card(
                     .child(pick_button),
             )
             .into_any_element();
+        let include_pressed =
+            app.pressed_switch.as_deref() == Some("screenshot-include-self-switch");
+        let include_self_switch = Switch::new(
+            "screenshot-include-self-switch",
+            app.screenshot_include_self,
+        )
+        .pressed(include_pressed)
+        .on_mouse_down(cx.listener(|this, _, _, cx| {
+            this.pressed_switch = Some("screenshot-include-self-switch".to_string());
+            cx.notify();
+        }))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.screenshot_include_self = !this.screenshot_include_self;
+            this.apply_settings_now(cx);
+            cx.notify();
+        }))
+        .render(tokens, window, cx);
+        let include_self_row = h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .pt(px(6.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .md3e_type(TypeToken::LabelMedium)
+                            .text_color(tokens.on_surface)
+                            .child("截图时保留 Ocri 窗口"),
+                    )
+                    .child(
+                        div()
+                            .md3e_type(TypeToken::LabelSmall)
+                            .text_color(tokens.on_surface_variant)
+                            .child("关闭时截图/贴图会先隐藏主窗口，方便截取后面的内容；开启后不隐藏主窗口，可直接框选 Ocri 窗口本身。OCR 识屏始终隐藏主窗口。"),
+                    ),
+            )
+            .child(include_self_switch);
         let hint = div()
             .md3e_type(TypeToken::LabelSmall)
             .text_color(tokens.on_surface_variant)
-            .child("截图：悬停窗口默认框选，单击截窗口，按住拖动自由框选，完成后直接保存，不弹窗、无工具条。贴图：同样框选，完成后直接贴在屏幕，可拖动，双击关闭。")
+            .child("截图：悬停窗口默认框选，单击截窗口，按住拖动自由框选，完成后直接保存并复制到剪贴板，不弹窗、无工具条。贴图：同样框选，完成后直接贴在屏幕，可拖动，双击关闭。")
             .into_any_element();
         card = card
             .child(shot_row)
             .child(pin_row)
             .child(save_dir_row)
+            .child(include_self_row)
             .child(hint);
     }
     card.into_any_element()

@@ -44,9 +44,9 @@ use windows_sys::Win32::UI::Shell::{
     BIF_RETURNONLYFSDIRS, BROWSEINFOW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetAncestor, GetClassNameW,
-    GetCursorPos, GetDesktopWindow, GetMessageW, GetShellWindow, GetSystemMetrics, GetTopWindow,
-    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetAncestor,
+    GetClassNameW, GetCursorPos, GetDesktopWindow, GetMessageW, GetShellWindow, GetSystemMetrics,
+    GetTopWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
     IsWindowVisible, LoadCursorW, PostQuitMessage, RegisterClassW, SetCursor, SetForegroundWindow,
     SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
     WindowFromPoint, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GA_ROOT, GWLP_USERDATA, GWL_EXSTYLE,
@@ -488,7 +488,12 @@ unsafe fn validated_window_rect(
     let mut pid: u32 = 0;
     GetWindowThreadProcessId(hwnd, &mut pid);
     if pid == own_pid {
-        return None;
+        // 主窗口在“截图时保留 Ocri 窗口”模式下允许被选中；选区覆层/贴图窗仍跳过。
+        let title = wide("Ocri");
+        let main = FindWindowW(null(), title.as_ptr());
+        if main.is_null() || hwnd != main {
+            return None;
+        }
     }
     let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
     // 跳过点击穿透/不激活悬浮层。
