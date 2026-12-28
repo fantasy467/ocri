@@ -14,7 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use chrono::Local;
-use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    GlobalFree, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
@@ -30,7 +32,11 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::Com::{
     CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
 };
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus};
 use windows_sys::Win32::UI::Shell::{
@@ -166,6 +172,106 @@ fn save_png_to_dir(dir: &str, png: &[u8]) -> Result<String, String> {
         }
     }
     Err("保存截图失败：同名文件过多".into())
+}
+
+/// 把截图同时写入剪贴板：优先提供通用 CF_DIB（BMP），并附加注册格式 PNG，
+/// 方便直接粘贴到聊天窗口、浏览器、文档与图片工具。
+fn copy_rgba_to_clipboard(rgba: &[u8], cw: i32, ch: i32, png: &[u8]) -> Result<(), String> {
+    if cw <= 0 || ch <= 0 {
+        return Err("截图尺寸无效".into());
+    }
+    let pixel_bytes = (cw as usize)
+        .checked_mul(ch as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| "截图尺寸过大".to_string())?;
+    if rgba.len() < pixel_bytes {
+        return Err("截图数据不完整".into());
+    }
+    let bmi = BITMAPINFOHEADER {
+        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: cw,
+        biHeight: ch,
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB,
+        biSizeImage: pixel_bytes as u32,
+        biXPelsPerMeter: 0,
+        biYPelsPerMeter: 0,
+        biClrUsed: 0,
+        biClrImportant: 0,
+    };
+    let mut dib = Vec::with_capacity(size_of::<BITMAPINFOHEADER>() + pixel_bytes);
+    unsafe {
+        let hdr = std::slice::from_raw_parts(
+            &bmi as *const BITMAPINFOHEADER as *const u8,
+            size_of::<BITMAPINFOHEADER>(),
+        );
+        dib.extend_from_slice(hdr);
+    }
+    // CF_DIB 像素为 bottom-up、32bpp BGRX；alpha 写入 255 避免部分软件按透明处理。
+    for row in (0..ch as usize).rev() {
+        for col in 0..cw as usize {
+            let i = (row * cw as usize + col) * 4;
+            dib.push(rgba[i + 2]);
+            dib.push(rgba[i + 1]);
+            dib.push(rgba[i]);
+            dib.push(255);
+        }
+    }
+    unsafe {
+        let mut opened = false;
+        for _ in 0..8 {
+            if OpenClipboard(null_mut()) != 0 {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        if !opened {
+            return Err("剪贴板被其它程序占用".into());
+        }
+        let res = (|| -> Result<(), String> {
+            if EmptyClipboard() == 0 {
+                return Err("清空剪贴板失败".into());
+            }
+            let hdib = GlobalAlloc(GMEM_MOVEABLE, dib.len());
+            if hdib.is_null() {
+                return Err("分配剪贴板内存失败".into());
+            }
+            let ptr = GlobalLock(hdib);
+            if ptr.is_null() {
+                GlobalFree(hdib);
+                return Err("锁定剪贴板内存失败".into());
+            }
+            std::ptr::copy_nonoverlapping(dib.as_ptr(), ptr as *mut u8, dib.len());
+            GlobalUnlock(hdib);
+            const CF_DIB: u32 = 8;
+            if SetClipboardData(CF_DIB, hdib).is_null() {
+                GlobalFree(hdib);
+                return Err("写入图片剪贴板失败".into());
+            }
+            let png_name = wide("PNG");
+            let png_format = RegisterClipboardFormatW(png_name.as_ptr());
+            if png_format != 0 && !png.is_empty() {
+                let hpng = GlobalAlloc(GMEM_MOVEABLE, png.len());
+                if !hpng.is_null() {
+                    let pptr = GlobalLock(hpng);
+                    if !pptr.is_null() {
+                        std::ptr::copy_nonoverlapping(png.as_ptr(), pptr as *mut u8, png.len());
+                        GlobalUnlock(hpng);
+                        if SetClipboardData(png_format, hpng).is_null() {
+                            GlobalFree(hpng);
+                        }
+                    } else {
+                        GlobalFree(hpng);
+                    }
+                }
+            }
+            Ok(())
+        })();
+        CloseClipboard();
+        res
+    }
 }
 
 /// 原生「选择文件夹」对话框；在独立 STA 线程运行，避免在 GPUI 事件线程里嵌套模态消息循环导致闪退。
@@ -750,7 +856,16 @@ fn complete_selection(rel_rect: (i32, i32, i32, i32)) {
             y: screen_y,
         })),
         ScreenshotMode::Screenshot => match save_png_to_dir(&save_dir, &png) {
-            Ok(path) => end_capture(Ok(ScreenshotOutcome::Saved { path })),
+            Ok(path) => {
+                let clipboard_ok = match copy_rgba_to_clipboard(&crop, cw, ch, &png) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        log::warn!("截图复制到剪贴板失败：{}", e);
+                        false
+                    }
+                };
+                end_capture(Ok(ScreenshotOutcome::Saved { path, clipboard_ok }))
+            }
             Err(e) => end_capture(Err(e)),
         },
     }

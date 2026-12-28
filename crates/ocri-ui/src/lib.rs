@@ -1578,9 +1578,13 @@ impl TranslateApp {
             Ok(ocri_platform::ScreenshotOutcome::Ocr { png }) => {
                 self.begin_ocr_png(png, cx);
             }
-            Ok(ocri_platform::ScreenshotOutcome::Saved { path }) => {
-                log::info!("截图已保存：{}", path);
-                self.status_line = format!("截图已保存：{path}");
+            Ok(ocri_platform::ScreenshotOutcome::Saved { path, clipboard_ok }) => {
+                log::info!("截图已保存：{}（剪贴板：{}）", path, clipboard_ok);
+                self.status_line = if clipboard_ok {
+                    format!("截图已保存并复制到剪贴板：{path}")
+                } else {
+                    format!("截图已保存，但复制到剪贴板失败：{path}")
+                };
                 // 截图后保持静默：不弹出、不激活、不恢复主窗口。
                 cx.notify();
             }
@@ -1599,9 +1603,8 @@ impl TranslateApp {
             Ok(ocri_platform::ScreenshotOutcome::Cancelled) => {
                 if origin == CaptureOrigin::Ocr {
                     self.ocr_busy = false;
-                    self.status_line = "已取消截图".into();
-                    self.focus_input_next_render = !self.show_settings;
-                    self.present_main_window(cx);
+                    self.status_line = "已取消识屏".into();
+                    // 取消识屏后保持静默：不弹出、不激活主窗口。
                 } else {
                     self.status_line = "已取消截图".into();
                 }

@@ -45,7 +45,7 @@ impl Default for ScreenshotOptions {
 #[derive(Clone, Debug)]
 pub enum ScreenshotOutcome {
     Cancelled,
-    Saved { path: String },
+    Saved { path: String, clipboard_ok: bool },
     Ocr { png: Vec<u8> },
     Pin { png: Vec<u8>, x: i32, y: i32 },
 }
