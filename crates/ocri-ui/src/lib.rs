@@ -1,5 +1,6 @@
 pub mod components;
 mod fonts;
+mod gallery;
 mod gpui_font;
 pub mod theme;
 mod views;
@@ -2531,6 +2532,38 @@ pub fn run(config: Config) {
                 resolved_system_font.as_deref(),
             );
             gpui_font::append_ui_font_diag(cx, config.path());
+            if std::env::args().any(|arg| arg == "--gallery") {
+                let gallery_palette = palette.clone();
+                let gallery_font = resolved_system_font.clone();
+                let window = gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(120.), px(80.)),
+                            size(px(780.), px(900.)),
+                        ))),
+                        window_min_size: Some(size(px(560.), px(600.))),
+                        titlebar: Some(TitlebarOptions {
+                            title: Some("Ocri Gallery".into()),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| {
+                        cx.new(|cx| {
+                            gallery::GalleryApp::new(
+                                window,
+                                cx,
+                                gallery_palette.clone(),
+                                gallery_font.clone(),
+                            )
+                        })
+                    },
+                );
+                window.detach();
+                ocri_platform::set_theme_icon_rgb(palette_by_id(&palette).seed);
+                return;
+            }
             let (restored_bounds, restored_display_id) = initial_window_bounds(&config, cx);
             let cfg = config.clone();
             let initial_system_font = resolved_system_font.clone();

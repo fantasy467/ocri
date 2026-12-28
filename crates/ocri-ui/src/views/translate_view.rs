@@ -43,8 +43,6 @@ impl Render for CardDragPreview {
                     .items_center()
                     .rounded(px(12.))
                     .bg(self.tokens.surface_container_high)
-                    .border(px(1.))
-                    .border_color(self.tokens.outline_variant)
                     .shadow(self.tokens.menu_shadow(self.dark))
                     .child(
                         Icon::new(IconName::GripVertical)

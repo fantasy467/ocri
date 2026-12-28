@@ -159,12 +159,15 @@ impl Tabs {
                 .text_color(fg)
                 .track_focus(&focus_handle);
             if hover_alpha > 0.0001 {
+                // Rounded 8px hover state layer inset 4px; no full-cell square block.
                 tab = tab.child(
                     div()
                         .absolute()
-                        .top(px(0.))
-                        .left(px(0.))
-                        .size_full()
+                        .top(px(4.))
+                        .left(px(4.))
+                        .right(px(4.))
+                        .bottom(px(4.))
+                        .rounded(px(8.))
                         .bg(tokens.on_surface.opacity(hover_alpha)),
                 );
             }
@@ -232,3 +235,6 @@ impl Tabs {
         row.into_any_element()
     }
 }
+
+/// Public atom alias used by Gallery and cross-project consumers.
+pub type MdTabs = Tabs;

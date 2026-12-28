@@ -4,6 +4,7 @@ pub mod focus_ring;
 pub mod interaction;
 pub mod lang_select;
 pub mod loading_indicator;
+pub mod select;
 pub mod state_layer;
 pub mod switch;
 pub mod tabs;

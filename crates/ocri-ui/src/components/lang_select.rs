@@ -184,6 +184,31 @@ pub fn render_lang_menu(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    render_lang_menu_with_width(
+        id,
+        tokens,
+        items,
+        selected_key,
+        frame,
+        200.0,
+        on_pick,
+        window,
+        cx,
+    )
+}
+
+/// Same menu as `render_lang_menu` with an explicit card width (used by `MdSelect`).
+pub fn render_lang_menu_with_width(
+    id: impl Into<SharedString>,
+    tokens: &ColorTokens,
+    items: &[(SharedString, SharedString)],
+    selected_key: &str,
+    frame: LangMenuFrame,
+    width: f32,
+    on_pick: impl Fn(SharedString, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let id: SharedString = id.into();
     let on_pick: PickHandler = Rc::new(on_pick);
     let scroll_id = SharedString::from(format!("md3e-lang-menu-scroll-{}", id));
@@ -268,11 +293,12 @@ pub fn render_lang_menu(
     let visible_rows = items.len().min(7) as f32;
     let full_height = visible_rows * 40.0 + 8.0;
     let scale = frame.scale.clamp(0.5, 1.2);
-    let inner = div().w(px(200.)).p(px(4.)).child(list);
+    let width = width.max(120.0);
+    let inner = div().w(px(width)).p(px(4.)).child(list);
     let menu = div()
         .relative()
-        .w(px(200.0 * scale))
-        .h(px(full_height * scale))
+        .w(px(width * scale))
+        .h(px(full_height.min(296.0 + 8.0) * scale))
         .overflow_hidden()
         .rounded(px(ShapeScale::MENU_RADIUS))
         .bg(tokens.surface_container_high)

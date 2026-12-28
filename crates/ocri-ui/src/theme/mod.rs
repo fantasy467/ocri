@@ -1,5 +1,6 @@
 pub mod animation;
 pub mod input_mode;
+pub mod spring;
 pub mod tokens;
 
 use gpui_kit::component::{Theme, ThemeMode};

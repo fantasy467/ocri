@@ -1,9 +1,17 @@
 //! Compact desktop MD3E switch: 40x22 track (radius 11), no outline border.
 //! Off knob 12px@x5, on knob 16px@x21, pressed knob 18px (@x2 off / @x19 on).
-//! knob_x / knob_size / track color / knob color all animate together (4-item sync spring).
+//!
+//! Three independent springs ported from CirrusMusic `ui/controls/Switch.qml`
+//! (MIT License, https://github.com/Guang233/CirrusMusic):
+//! - `selection` (default effects, 380/0.8): drives track color and knob color
+//!   through one linear RGBA mix;
+//! - `position` (expressive fast spatial, 800/0.6, threshold 0.002): drives knob x;
+//! - `handle` (expressive fast spatial, 800/0.6, threshold 0.05): drives knob diameter
+//!   including the pressed growth to 18px.
 
 use crate::components::focus_ring;
 use crate::components::interaction::HoverMotion;
+use crate::components::state_layer::{layer_overlay, RoundedRadii};
 use crate::theme::animation::{clamp01, color_lerp, trace_motion, Spring};
 use crate::theme::tokens::{motion, ColorTokens};
 use gpui_kit::prelude::*;
@@ -14,29 +22,42 @@ use std::time::Instant;
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type MouseDownHandler = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
 
+const TRACK_W: f32 = 40.0;
+const TRACK_H: f32 = 22.0;
+const POSITION_THRESHOLD: f32 = 0.002;
+const HANDLE_THRESHOLD: f32 = 0.05;
+
 struct SwitchAnim {
-    x: Spring,
-    size: Spring,
-    track_mix: Spring,
-    knob_mix: Spring,
+    selection: Spring,
+    position: Spring,
+    handle: Spring,
 }
 
 impl SwitchAnim {
     fn new(on: bool) -> Self {
-        let spec = motion::standard::FAST_SPATIAL;
+        let mix = if on { 1.0 } else { 0.0 };
         let x = if on { 21.0 } else { 5.0 };
         let size = if on { 16.0 } else { 12.0 };
-        let mix = if on { 1.0 } else { 0.0 };
         Self {
-            x: Spring::settled(x, spec),
-            size: Spring::settled(size, spec),
-            track_mix: Spring::settled(mix, spec),
-            knob_mix: Spring::settled(mix, spec),
+            selection: Spring::settled_with_threshold(
+                mix,
+                motion::effects::DEFAULT_EFFECTS,
+                Spring::DEFAULT_POSITION_THRESHOLD,
+            ),
+            position: Spring::settled_with_threshold(
+                x,
+                motion::expressive::FAST_SPATIAL,
+                POSITION_THRESHOLD,
+            ),
+            handle: Spring::settled_with_threshold(
+                size,
+                motion::expressive::FAST_SPATIAL,
+                HANDLE_THRESHOLD,
+            ),
         }
     }
 
     fn sync_targets(&mut self, on: bool, pressed: bool, now: Instant) {
-        let spec = motion::standard::FAST_SPATIAL;
         let target_x = if pressed {
             if on {
                 19.0
@@ -55,36 +76,34 @@ impl SwitchAnim {
         } else {
             12.0
         };
-        let mix = if on { 1.0 } else { 0.0 };
-        self.x.retarget(target_x, spec, now);
-        self.size.retarget(target_size, spec, now);
-        self.track_mix.retarget(mix, spec, now);
-        self.knob_mix.retarget(mix, spec, now);
+        let target_mix = if on { 1.0 } else { 0.0 };
+        self.selection
+            .retarget(target_mix, motion::effects::DEFAULT_EFFECTS, now);
+        self.position
+            .retarget(target_x, motion::expressive::FAST_SPATIAL, now);
+        self.handle
+            .retarget(target_size, motion::expressive::FAST_SPATIAL, now);
     }
 
     fn sample(&mut self, now: Instant) -> SwitchFrame {
-        let x = self.x.sample(now);
-        let size = self.size.sample(now);
-        let track_mix = self.track_mix.sample(now);
-        let knob_mix = self.knob_mix.sample(now);
+        let selection = self.selection.sample(now);
+        let x = self.position.sample(now);
+        let size = self.handle.sample(now);
         SwitchFrame {
+            selection,
             x,
             size,
-            track_mix,
-            knob_mix,
-            active: self.x.is_active(now)
-                || self.size.is_active(now)
-                || self.track_mix.is_active(now)
-                || self.knob_mix.is_active(now),
+            active: self.selection.is_active(now)
+                || self.position.is_active(now)
+                || self.handle.is_active(now),
         }
     }
 }
 
 struct SwitchFrame {
+    selection: f32,
     x: f32,
     size: f32,
-    track_mix: f32,
-    knob_mix: f32,
     active: bool,
 }
 
@@ -167,17 +186,18 @@ impl Switch {
             window.request_animation_frame();
         }
 
-        let mix = clamp01(frame.track_mix);
-        let track_color = color_lerp(tokens.outline_variant, tokens.primary, mix);
-        let knob_color = color_lerp(tokens.outline, tokens.on_primary, clamp01(frame.knob_mix));
+        // One linear RGBA mix drives both track and knob colors.
+        let selection = clamp01(frame.selection);
+        let track_color = color_lerp(tokens.outline_variant, tokens.primary, selection);
+        let knob_color = color_lerp(tokens.outline, tokens.on_primary, selection);
         let knob_size = frame.size.clamp(10.0, 20.0);
-        let knob_x = frame.x.clamp(0.0, (40.0 - knob_size).max(1.0));
-        let knob_y = (22.0 - knob_size) / 2.0;
+        let knob_x = frame.x.clamp(0.0, (TRACK_W - knob_size).max(0.0));
+        let knob_y = (TRACK_H - knob_size) / 2.0;
         if frame.active {
             trace_motion("switch", || {
                 format!(
-                    "id={} x_raw={:.5} x={:.4} size_raw={:.5} size={:.4} track_mix={:.5} knob_mix={:.5}",
-                    self.id, frame.x, knob_x, frame.size, knob_size, frame.track_mix, frame.knob_mix
+                    "id={} selection={:.5} x_raw={:.5} x={:.4} size_raw={:.5} size={:.4}",
+                    self.id, frame.selection, frame.x, knob_x, frame.size, knob_size
                 )
             });
         }
@@ -185,23 +205,18 @@ impl Switch {
         let mut base = div()
             .id(self.id.clone())
             .relative()
-            .w(px(40.))
-            .h(px(22.))
-            .rounded(px(11.))
+            .w(px(TRACK_W))
+            .h(px(TRACK_H))
+            .rounded(px(TRACK_H * 0.5))
             .bg(track_color)
             .cursor_pointer()
             .track_focus(&focus_handle);
         if hover_alpha > 0.0001 {
-            base = base.child(
-                div()
-                    .absolute()
-                    .top(px(0.))
-                    .left(px(0.))
-                    .w(px(40.))
-                    .h(px(22.))
-                    .rounded(px(11.))
-                    .bg(tokens.on_surface.opacity(hover_alpha)),
-            );
+            base = base.child(layer_overlay(
+                RoundedRadii::all(TRACK_H * 0.5),
+                tokens.on_surface,
+                hover_alpha,
+            ));
         }
         base = base.child(
             div()
@@ -257,3 +272,6 @@ impl Switch {
         base.into_any_element()
     }
 }
+
+/// Public atom alias used by Gallery and cross-project consumers.
+pub type MdSwitch = Switch;
