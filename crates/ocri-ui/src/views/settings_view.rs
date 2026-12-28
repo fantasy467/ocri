@@ -2065,6 +2065,138 @@ fn render_translate_tab(
         .into_any_element()
 }
 
+fn render_donate_modal(
+    tokens: &ColorTokens,
+    dark: bool,
+    window: &mut Window,
+    cx: &mut Context<TranslateApp>,
+) -> AnyElement {
+    let close_btn = Button::new("donate-close")
+        .text()
+        .xs()
+        .label("关闭")
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.donate_open = false;
+            cx.notify();
+        }))
+        .render(tokens, dark, window, cx);
+    let alipay = v_flex()
+        .flex_1()
+        .min_w(px(0.))
+        .items_center()
+        .gap(px(8.))
+        .child(
+            div()
+                .w_full()
+                .h(px(270.))
+                .rounded(px(12.))
+                .overflow_hidden()
+                .bg(tokens.surface_container_lowest)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    img("ocri/donate/alipay.png")
+                        .w_full()
+                        .h_full()
+                        .object_fit(ObjectFit::Contain),
+                ),
+        )
+        .child(
+            div()
+                .md3e_type(TypeToken::LabelMedium)
+                .text_color(tokens.on_surface)
+                .child("支付宝"),
+        );
+    let wechat = v_flex()
+        .flex_1()
+        .min_w(px(0.))
+        .items_center()
+        .gap(px(8.))
+        .child(
+            div()
+                .w_full()
+                .h(px(270.))
+                .rounded(px(12.))
+                .overflow_hidden()
+                .bg(tokens.surface_container_lowest)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    img("ocri/donate/wechat.png")
+                        .w_full()
+                        .h_full()
+                        .object_fit(ObjectFit::Contain),
+                ),
+        )
+        .child(
+            div()
+                .md3e_type(TypeToken::LabelMedium)
+                .text_color(tokens.on_surface)
+                .child("微信支付"),
+        );
+    let card = v_flex()
+        .w(relative(0.94))
+        .max_w(px(620.))
+        .gap(px(12.))
+        .p(px(18.))
+        .rounded(px(18.))
+        .bg(tokens.surface_container_high)
+        .border(px(1.))
+        .border_color(tokens.outline_variant)
+        .shadow(tokens.menu_shadow(dark))
+        .occlude()
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .md3e_type(TypeToken::TitleMedium)
+                        .text_color(tokens.on_surface)
+                        .child("赞赏支持"),
+                )
+                .child(close_btn),
+        )
+        .child(
+            div()
+                .md3e_type(TypeToken::LabelSmall)
+                .text_color(tokens.on_surface_variant)
+                .child("如果 Ocri 对你有帮助，欢迎扫码赞赏支持。"),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap(px(14.))
+                .child(alipay)
+                .child(wechat),
+        )
+        .child(
+            div()
+                .w_full()
+                .text_center()
+                .md3e_type(TypeToken::LabelSmall)
+                .text_color(tokens.on_surface_variant)
+                .child("感谢你的支持"),
+        );
+    div()
+        .absolute()
+        .top(px(0.))
+        .left(px(0.))
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(tokens.scrim.opacity(0.45))
+        .occlude()
+        .child(card)
+        .into_any_element()
+}
+
 pub(crate) fn render(
     app: &mut TranslateApp,
     window: &mut Window,
@@ -2159,22 +2291,33 @@ pub(crate) fn render(
         .p(px(12.))
         .child(animated_tab_content);
 
-    let version_footer = div()
+    let donate_button = Button::new("settings-donate")
+        .tonal()
+        .xs()
+        .label("赞赏")
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.donate_open = true;
+            cx.notify();
+        }))
+        .render(&tokens, dark, window, cx);
+    let version_footer = h_flex()
         .w_full()
         .flex_none()
-        .h(px(26.))
-        .flex()
+        .h(px(34.))
         .items_center()
         .justify_center()
+        .gap(px(10.))
         .pb(px(4.))
         .child(
             div()
                 .md3e_type(TypeToken::LabelSmall)
                 .text_color(tokens.on_surface_variant)
                 .child(format!("当前版本：v{}", env!("CARGO_PKG_VERSION"))),
-        );
+        )
+        .child(donate_button);
 
-    let root = v_flex()
+    let mut root = v_flex()
+        .relative()
         .size_full()
         .bg(tokens.surface)
         .text_color(tokens.on_surface)
@@ -2210,6 +2353,14 @@ pub(crate) fn render(
             }
         }))
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if this.donate_open {
+                if event.keystroke.key.as_str() == "escape" {
+                    this.donate_open = false;
+                    cx.notify();
+                }
+                cx.stop_propagation();
+                return;
+            }
             if !this.recording_hotkey {
                 let _ = window;
                 return;
@@ -2244,5 +2395,8 @@ pub(crate) fn render(
                 }
             }
         }));
+    if app.donate_open {
+        root = root.child(render_donate_modal(&tokens, dark, window, cx));
+    }
     root.into_any_element()
 }

@@ -16,11 +16,38 @@ use ocri_engine::{
     CustomTranslateForm, HttpClient, SettingsForm, DEFAULT_HOTKEY, DEFAULT_PIN_HOTKEY,
     DEFAULT_SCREENSHOT_HOTKEY,
 };
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+struct OcriAssets;
+
+impl AssetSource for OcriAssets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        match path {
+            "ocri/donate/alipay.png" => Ok(Some(Cow::Borrowed(
+                &include_bytes!("../assets/donate/alipay.png")[..],
+            ))),
+            "ocri/donate/wechat.png" => Ok(Some(Cow::Borrowed(
+                &include_bytes!("../assets/donate/wechat.png")[..],
+            ))),
+            _ => gpui_kit::assets::AllAssets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut out = gpui_kit::assets::AllAssets.list(path)?;
+        for p in ["ocri/donate/alipay.png", "ocri/donate/wechat.png"] {
+            if p.starts_with(path) {
+                out.push(p.into());
+            }
+        }
+        Ok(out)
+    }
+}
 
 pub fn ui_runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -771,6 +798,7 @@ pub(crate) struct TranslateApp {
     /// 设置页各服务最近一次测试状态，键为 `ocr:<服务key>` / `tr:<服务key>`。
     pub(crate) service_tests: HashMap<String, ServiceTestState>,
     pub(crate) pressed_switch: Option<String>,
+    pub(crate) donate_open: bool,
     // OCR 流程
     ocr_busy: bool,
     recording_hotkey: bool,
@@ -1184,6 +1212,7 @@ impl TranslateApp {
             tr_param_open,
             service_tests: HashMap::new(),
             pressed_switch: None,
+            donate_open: false,
             ocr_busy: false,
             recording_hotkey: false,
             hotkey_suspended: false,
@@ -2369,6 +2398,7 @@ impl TranslateApp {
         self.open_lang_menu = None;
         self.menu_anim = LangMenuAnim::settled();
         self.pressed_switch = None;
+        self.donate_open = false;
         let input = self.source_input.clone();
         input.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
@@ -2691,7 +2721,7 @@ pub fn run(config: Config) {
         },
     );
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
+        .with_assets(OcriAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             // 跟随系统界面字体（如鸿蒙黑体 SemiBold）时使用灰度文本渲染：
