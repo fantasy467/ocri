@@ -21,13 +21,13 @@ use windows_sys::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
-    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetDIBits, GetMonitorInfoW,
-    GetStockObject, InvalidateRect, MonitorFromPoint, ReleaseDC, SelectObject, SetBkMode,
-    SetStretchBltMode, SetTextColor, StretchDIBits, UpdateWindow, BITMAPINFO, BITMAPINFOHEADER,
-    BI_RGB, BLACK_BRUSH, CLEARTYPE_QUALITY, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_LEFT, DT_NOPREFIX,
-    DT_SINGLELINE, DT_VCENTER, HALFTONE, MONITORINFO, MONITOR_DEFAULTTONEAREST, NULL_BRUSH,
-    PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+    BeginPaint, BitBlt, CreateBitmap, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
+    CreateFontW, CreatePen, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
+    GetDIBits, GetMonitorInfoW, GetStockObject, InvalidateRect, MonitorFromPoint, ReleaseDC,
+    SelectObject, SetBkMode, SetStretchBltMode, SetTextColor, StretchDIBits, UpdateWindow,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLACK_BRUSH, CLEARTYPE_QUALITY, DEFAULT_CHARSET,
+    DIB_RGB_COLORS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HALFTONE, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, NULL_BRUSH, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
@@ -37,13 +37,14 @@ use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, 
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetAncestor,
-    GetClassNameW, GetCursorPos, GetDesktopWindow, GetMessageW, GetShellWindow, GetSystemMetrics,
-    GetTopWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, LoadCursorW, PostQuitMessage, RegisterClassW, SetCursor, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
-    WindowFromPoint, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GA_ROOT, GWLP_USERDATA, GWL_EXSTYLE,
-    GW_HWNDNEXT, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE,
+    CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyCursor, DestroyWindow,
+    DispatchMessageW, FindWindowW, GetAncestor, GetClassNameW, GetCursorPos, GetDesktopWindow,
+    GetMessageW, GetShellWindow, GetSystemMetrics, GetTopWindow, GetWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, LoadCursorW,
+    PostQuitMessage, RegisterClassW, SetCursor, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WindowFromPoint, CS_DBLCLKS,
+    CS_HREDRAW, CS_VREDRAW, GA_ROOT, GWLP_USERDATA, GWL_EXSTYLE, GW_HWNDNEXT, HCURSOR,
+    HWND_TOPMOST, ICONINFO, IDC_ARROW, IDC_CROSS, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOW, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
     WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
@@ -367,6 +368,7 @@ struct Session {
     dragging: bool,
     hover_rect: Option<(i32, i32, i32, i32)>,
     outcome: Option<Result<ScreenshotOutcome, String>>,
+    cursor: HCURSOR,
 }
 
 unsafe impl Send for Session {}
@@ -392,8 +394,121 @@ impl Drop for BusyGuard {
 
 fn clear_session() {
     if let Ok(mut guard) = session().lock() {
-        *guard = None;
+        if let Some(s) = guard.take() {
+            unsafe {
+                if !s.cursor.is_null() {
+                    DestroyCursor(s.cursor);
+                }
+            }
+        }
     }
+}
+
+/// 生成与当前选区模式同色的 32×32 十字光标：彩色主体 + 1px 白色描边，热点在中心。
+unsafe fn make_colored_cross_cursor(accent: u32) -> HCURSOR {
+    const SIZE: usize = 32;
+    let mut solid = [[false; SIZE]; SIZE];
+    // 上下左右四段彩色十字臂 + 中心 2×2 点，中间留空避免挡住目标像素。
+    for y in 2..12 {
+        solid[y][15] = true;
+        solid[y][16] = true;
+    }
+    for y in 20..30 {
+        solid[y][15] = true;
+        solid[y][16] = true;
+    }
+    for x in 2..12 {
+        solid[15][x] = true;
+        solid[16][x] = true;
+    }
+    for x in 20..30 {
+        solid[15][x] = true;
+        solid[16][x] = true;
+    }
+    for y in 15..17 {
+        for x in 15..17 {
+            solid[y][x] = true;
+        }
+    }
+    let mut pixels = vec![0u8; SIZE * SIZE * 4];
+    let r = ((accent >> 16) & 0xff) as u8;
+    let g = ((accent >> 8) & 0xff) as u8;
+    let b = (accent & 0xff) as u8;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let i = (y * SIZE + x) * 4;
+            if solid[y][x] {
+                pixels[i] = b;
+                pixels[i + 1] = g;
+                pixels[i + 2] = r;
+                pixels[i + 3] = 255;
+            } else {
+                let mut halo = false;
+                for dy in -1i32..=1 {
+                    for dx in -1i32..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let nx = x as i32 + dx;
+                        let ny = y as i32 + dy;
+                        if (0..SIZE as i32).contains(&nx)
+                            && (0..SIZE as i32).contains(&ny)
+                            && solid[ny as usize][nx as usize]
+                        {
+                            halo = true;
+                        }
+                    }
+                }
+                if halo {
+                    pixels[i] = 255;
+                    pixels[i + 1] = 255;
+                    pixels[i + 2] = 255;
+                    pixels[i + 3] = 255;
+                }
+            }
+        }
+    }
+    let mut bmi: BITMAPINFO = zeroed();
+    bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    bmi.bmiHeader.biWidth = SIZE as i32;
+    bmi.bmiHeader.biHeight = -(SIZE as i32);
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    let dc = GetDC(null_mut());
+    let mut bits: *mut c_void = null_mut();
+    let hbm_color = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS as u32, &mut bits, null_mut(), 0);
+    ReleaseDC(null_mut(), dc);
+    if hbm_color.is_null() || bits.is_null() {
+        if !hbm_color.is_null() {
+            DeleteObject(hbm_color as _);
+        }
+        return null_mut();
+    }
+    std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, pixels.len());
+    let mask_bits = [0u8; 128]; // 32×32 1bpp，每行 4 字节对齐，全 0
+    let hbm_mask = CreateBitmap(
+        SIZE as i32,
+        SIZE as i32,
+        1,
+        1,
+        mask_bits.as_ptr() as *const c_void,
+    );
+    if hbm_mask.is_null() {
+        DeleteObject(hbm_color as _);
+        return null_mut();
+    }
+    let ii = ICONINFO {
+        fIcon: 0,
+        xHotspot: 16,
+        yHotspot: 16,
+        hbmMask: hbm_mask,
+        hbmColor: hbm_color,
+    };
+    let cursor = CreateIconIndirect(&ii) as HCURSOR;
+    DeleteObject(hbm_mask as _);
+    DeleteObject(hbm_color as _);
+    cursor
 }
 
 type WndProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
@@ -832,7 +947,12 @@ unsafe extern "system" fn overlay_proc(
             0
         }
         WM_SETCURSOR => {
-            let cursor = LoadCursorW(null_mut(), IDC_CROSS);
+            let custom = with_session(|s| s.cursor).unwrap_or(null_mut());
+            let cursor = if !custom.is_null() {
+                custom
+            } else {
+                LoadCursorW(null_mut(), IDC_CROSS)
+            };
             SetCursor(cursor);
             1
         }
@@ -936,6 +1056,7 @@ pub fn capture_screenshot(options: ScreenshotOptions) -> Result<ScreenshotOutcom
                 dragging: false,
                 hover_rect: None,
                 outcome: None,
+                cursor: null_mut(),
             });
         }
         ensure_class(
@@ -966,11 +1087,20 @@ pub fn capture_screenshot(options: ScreenshotOptions) -> Result<ScreenshotOutcom
             return Err("创建选区窗口失败".into());
         }
         with_session(|s| s.overlay = hwnd);
+        let accent = with_session(|s| s.options.accent).unwrap_or(0);
+        let custom_cursor = make_colored_cross_cursor(accent);
+        if !custom_cursor.is_null() {
+            with_session(|s| s.cursor = custom_cursor);
+        }
         SetLayeredWindowAttributes(hwnd, 0, 110, LWA_ALPHA);
         ShowWindow(hwnd, SW_SHOW);
         let _ = UpdateWindow(hwnd);
         SetForegroundWindow(hwnd);
         SetFocus(hwnd);
+        let initial_cursor = with_session(|s| s.cursor).unwrap_or(null_mut());
+        if !initial_cursor.is_null() {
+            SetCursor(initial_cursor);
+        }
         let mut cursor: POINT = zeroed();
         if GetCursorPos(&mut cursor) != 0 {
             update_hover_at(hwnd, cursor.x - vx, cursor.y - vy);
@@ -981,11 +1111,13 @@ pub fn capture_screenshot(options: ScreenshotOptions) -> Result<ScreenshotOutcom
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        let outcome = session()
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.take())
-            .and_then(|mut s| s.outcome.take());
+        let session_opt = session().lock().ok().and_then(|mut guard| guard.take());
+        if let Some(s) = &session_opt {
+            if !s.cursor.is_null() {
+                DestroyCursor(s.cursor);
+            }
+        }
+        let outcome = session_opt.and_then(|mut s| s.outcome.take());
         match outcome {
             Some(res) => res,
             None => Ok(ScreenshotOutcome::Cancelled),
