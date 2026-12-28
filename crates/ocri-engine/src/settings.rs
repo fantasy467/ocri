@@ -21,9 +21,14 @@ pub const OCR_CHOICES: &[(&str, &str)] = &[
 /// 设置页展示并可切换的翻译服务。
 pub const TRANSLATE_CHOICES: &[(&str, &str)] = &[
     ("google", "谷歌翻译"),
+    ("google_cloud", "Google Cloud 翻译"),
     ("bing", "微软翻译"),
     ("lingva", "Lingva / 备用翻译"),
     ("ecdict", "ECDICT 英汉词典"),
+    ("volcengine", "火山翻译"),
+    ("tencent", "腾讯翻译君"),
+    ("transmart", "腾讯交互翻译"),
+    ("caiyun", "彩云小译"),
     ("chatglm", "智谱 AI"),
     ("geminipro", "Gemini"),
     ("openai", "OpenAI 兼容"),
@@ -108,6 +113,7 @@ pub struct SettingsForm {
     pub openai_key: String,
     pub openai_model: String,
     pub deepl_key: String,
+    pub google_cloud_key: String,
     pub custom_translate: Vec<CustomTranslateForm>,
     pub custom_ocr: Vec<CustomOcrForm>,
     pub hotkey: String,
@@ -266,6 +272,7 @@ impl SettingsForm {
                     auth
                 }
             },
+            google_cloud_key: cfg_str(config, "google_cloud", "apiKey", ""),
             custom_translate: load_custom_translate(config),
             custom_ocr: load_custom_ocr(config),
             hotkey: config.string("ocr_hotkey", DEFAULT_HOTKEY),
@@ -411,6 +418,13 @@ impl SettingsForm {
                 "type": "api",
                 "apiKey": self.deepl_key.trim(),
                 "authKey": self.deepl_key.trim(),
+            }),
+        );
+        config.set(
+            "google_cloud",
+            json!({
+                "instanceName": "Google Cloud 翻译",
+                "apiKey": self.google_cloud_key.trim(),
             }),
         );
         let custom_tr_json: Vec<serde_json::Value> = self

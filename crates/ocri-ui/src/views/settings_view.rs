@@ -339,7 +339,7 @@ fn translate_has_params(entry: &TranslateEntry) -> bool {
     entry.custom_idx.is_some()
         || matches!(
             entry.key.as_str(),
-            "chatglm" | "geminipro" | "openai" | "deepl"
+            "chatglm" | "geminipro" | "openai" | "deepl" | "google_cloud"
         )
 }
 
@@ -1637,6 +1637,72 @@ fn build_translate_param_card(
                         .md3e_type(TypeToken::LabelSmall)
                         .text_color(tokens.on_surface_variant)
                         .child("免 Key 英汉词典与备用翻译：优先查询有道词典，查不到时自动回退 Google / 微软翻译；无需配置。")
+                        .into_any_element(),
+                );
+            }
+            "google_cloud" => {
+                title = "Google Cloud 翻译参数".to_string();
+                rows.push(
+                    div()
+                        .md3e_type(TypeToken::LabelSmall)
+                        .text_color(tokens.on_surface_variant)
+                        .child("Google 官方 Cloud Translation API（v2），需要填写 Google Cloud API Key；每月有一定免费翻译额度，超出按量计费。")
+                        .into_any_element(),
+                );
+                rows.push(field(
+                    "google-cloud-key",
+                    &app.google_cloud_key,
+                    tokens,
+                    window,
+                    cx,
+                ));
+                rows.push(link_button(
+                    "google-cloud-link",
+                    "打开 Google Cloud Translation 控制台",
+                    "https://console.cloud.google.com/apis/library/translate.googleapis.com",
+                    tokens,
+                    dark,
+                    window,
+                    cx,
+                ));
+            }
+            "volcengine" => {
+                title = "火山翻译参数".to_string();
+                rows.push(
+                    div()
+                        .md3e_type(TypeToken::LabelSmall)
+                        .text_color(tokens.on_surface_variant)
+                        .child("免 Key 免费翻译服务，无需配置；点击下方按钮会发送测试词验证当前网络是否能正常返回翻译。")
+                        .into_any_element(),
+                );
+            }
+            "tencent" => {
+                title = "腾讯翻译君参数".to_string();
+                rows.push(
+                    div()
+                        .md3e_type(TypeToken::LabelSmall)
+                        .text_color(tokens.on_surface_variant)
+                        .child("免 Key 免费翻译服务，无需配置；点击下方按钮会发送测试词验证当前网络是否能正常返回翻译。")
+                        .into_any_element(),
+                );
+            }
+            "transmart" => {
+                title = "腾讯交互翻译参数".to_string();
+                rows.push(
+                    div()
+                        .md3e_type(TypeToken::LabelSmall)
+                        .text_color(tokens.on_surface_variant)
+                        .child("免 Key 免费翻译服务，无需配置；点击下方按钮会发送测试词验证当前网络是否能正常返回翻译。")
+                        .into_any_element(),
+                );
+            }
+            "caiyun" => {
+                title = "彩云小译参数".to_string();
+                rows.push(
+                    div()
+                        .md3e_type(TypeToken::LabelSmall)
+                        .text_color(tokens.on_surface_variant)
+                        .child("免 Key 免费翻译服务，无需配置；点击下方按钮会发送测试词验证当前网络是否能正常返回翻译。")
                         .into_any_element(),
                 );
             }

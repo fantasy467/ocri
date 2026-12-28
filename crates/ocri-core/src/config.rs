@@ -210,6 +210,7 @@ pub fn config_path() -> PathBuf {
 pub fn default_display_name(name: &str) -> &str {
     match name {
         "google" => "谷歌翻译",
+        "google_cloud" => "Google Cloud 翻译",
         "geminipro" => "Gemini Pro",
         "openai" => "OpenAI",
         "chatglm" => "智谱 AI",

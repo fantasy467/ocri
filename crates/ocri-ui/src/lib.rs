@@ -752,6 +752,7 @@ pub(crate) struct TranslateApp {
     openai_key: Entity<InputState>,
     openai_model: Entity<InputState>,
     deepl_key: Entity<InputState>,
+    google_cloud_key: Entity<InputState>,
     hotkey_text: String,
     pub(crate) screenshot_hotkey_text: String,
     pub(crate) pin_hotkey_text: String,
@@ -1084,6 +1085,12 @@ impl TranslateApp {
         let openai_key = mk_input(window, cx, &form.openai_key, "API Key");
         let openai_model = mk_input(window, cx, &form.openai_model, "gpt-4o-mini");
         let deepl_key = mk_input(window, cx, &form.deepl_key, "DeepL API Key");
+        let google_cloud_key = mk_input(
+            window,
+            cx,
+            &form.google_cloud_key,
+            "Google Cloud Translation API Key",
+        );
         let default_save_dir = ocri_platform::default_screenshot_dir();
         let screenshot_save_dir_input = mk_input(
             window,
@@ -1156,6 +1163,7 @@ impl TranslateApp {
             openai_key,
             openai_model,
             deepl_key,
+            google_cloud_key,
             hotkey_text,
             screenshot_hotkey_text,
             pin_hotkey_text,
@@ -1238,6 +1246,7 @@ impl TranslateApp {
             this.openai_key.clone(),
             this.openai_model.clone(),
             this.deepl_key.clone(),
+            this.google_cloud_key.clone(),
             this.screenshot_save_dir_input.clone(),
         ];
         for entry in &this.custom_translate {
@@ -1653,6 +1662,7 @@ impl TranslateApp {
         form.openai_key = val(&self.openai_key);
         form.openai_model = val(&self.openai_model);
         form.deepl_key = val(&self.deepl_key);
+        form.google_cloud_key = val(&self.google_cloud_key);
         form.custom_translate = self
             .custom_translate
             .iter()

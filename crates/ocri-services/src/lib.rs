@@ -27,6 +27,7 @@ pub trait TranslateService: Send + Sync {
 pub fn builtin_names() -> &'static [&'static str] {
     &[
         "google",
+        "google_cloud",
         "geminipro",
         "openai",
         "chatglm",

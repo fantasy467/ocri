@@ -1214,6 +1214,16 @@ impl TranslateService for NiuTrans {
 }
 
 pub struct Caiyun;
+fn caiyun_lang(key: &str) -> String {
+    match key {
+        "auto" => "auto".into(),
+        "zh_cn" | "zh_tw" => "zh".into(),
+        "pt_pt" | "pt_br" | "pt" => "pt".into(),
+        "nb_no" | "nn_no" => "no".into(),
+        other => other.into(),
+    }
+}
+
 #[async_trait]
 impl TranslateService for Caiyun {
     fn name(&self) -> &'static str {
@@ -1228,31 +1238,87 @@ impl TranslateService for Caiyun {
         ctx: &TranslateContext,
     ) -> Result<TranslateResult, String> {
         let token = cfg_str(&ctx.config, "token", "");
-        if token.is_empty() {
-            return Err("请先配置彩云小译 token".into());
-        }
-        let body = json!({"source":[text], "trans_type": format!("{}2{}", from, to), "request_id":"demo", "detect":true});
-        let headers = vec![
-            ("content-type", "application/json".to_string()),
-            ("x-authorization", format!("token {}", token)),
-        ];
-        let val = client
+        let src = caiyun_lang(from);
+        let tgt = caiyun_lang(to);
+        let trans_type = format!("{}2{}", src, tgt);
+        let body = if token.is_empty() {
+            // 免 Key 免费通道：沿用彩云小译 iOS 客户端公开接口。
+            json!({
+                "source": text,
+                "detect": from == "auto",
+                "os_type": "ios",
+                "device_id": "F1F902F7-1780-4C88-848D-71F35D88A602",
+                "trans_type": trans_type,
+                "media": "text",
+                "request_id": now_millis() % 1000000000,
+                "user_id": "",
+                "dict": true
+            })
+        } else {
+            json!({
+                "source": [text],
+                "trans_type": trans_type,
+                "request_id": "demo",
+                "detect": from == "auto"
+            })
+        };
+        let (url, headers) = if token.is_empty() {
+            (
+                "https://interpreter.cyapi.cn/v1/translator",
+                vec![
+                    ("content-type", "application/json".to_string()),
+                    ("accept", "application/json".to_string()),
+                    ("x-authorization", "token ssdj273ksdiwi923bsd9".to_string()),
+                    (
+                        "user-agent",
+                        "caiyunInterpreter/5 CFNetwork/1404.0.5 Darwin/22.3.0".to_string(),
+                    ),
+                ],
+            )
+        } else {
+            (
+                "https://api.interpreter.caiyunai.com/v1/translator",
+                vec![
+                    ("content-type", "application/json".to_string()),
+                    ("accept", "application/json".to_string()),
+                    ("x-authorization", format!("token {}", token)),
+                ],
+            )
+        };
+        let resp = client
             .send(
                 reqwest::Method::POST,
-                "https://api.interpreter.caiyunai.com/v1/translator",
+                url,
                 &headers,
                 &[],
                 Some(reqwest::Body::from(body.to_string())),
-                None,
+                Some(std::time::Duration::from_secs(15)),
             )
             .await
-            .map_err(|e| e.friendly("caiyun"))?
-            .json()
             .map_err(|e| e.friendly("caiyun"))?;
-        if let Some(t) = val.pointer("/target/0").and_then(|x| x.as_str()) {
+        let val: Value = serde_json::from_str(&resp.text).unwrap_or_else(|_| json!({}));
+        if !resp.status.is_success() {
+            return Err(format!(
+                "彩云小译请求失败（HTTP {}）：{}",
+                resp.status.as_u16(),
+                truncate(&val.to_string(), 140)
+            ));
+        }
+        let t = val
+            .get("target")
+            .and_then(|v| {
+                v.as_str()
+                    .map(|s| s.to_string())
+                    .or_else(|| v.get(0).and_then(|x| x.as_str()).map(|s| s.to_string()))
+            })
+            .unwrap_or_default();
+        if !t.trim().is_empty() {
             return Ok(TranslateResult::text("caiyun", t.trim()));
         }
-        Err(format!("请求失败：{}", truncate(&val.to_string(), 160)))
+        Err(format!(
+            "彩云小译返回异常：{}",
+            truncate(&val.to_string(), 160)
+        ))
     }
 }
 
@@ -1357,6 +1423,275 @@ impl TranslateService for BaiduField {
 }
 
 // Remaining services registered with explicit "not yet ported" error so UI shows clean status.
+// ---------- Google Cloud Translation (official v2 API) ----------
+pub struct GoogleCloud;
+#[async_trait]
+impl TranslateService for GoogleCloud {
+    fn name(&self) -> &'static str {
+        "google_cloud"
+    }
+    async fn translate(
+        &self,
+        client: &HttpClient,
+        text: &str,
+        from: &str,
+        to: &str,
+        ctx: &TranslateContext,
+    ) -> Result<TranslateResult, String> {
+        let key = cfg_str(&ctx.config, "apiKey", "");
+        if key.trim().is_empty() {
+            return Err("请先配置 Google Cloud Translation API Key".into());
+        }
+        let target = schema_of("google", to);
+        let mut body = serde_json::Map::new();
+        body.insert("q".into(), json!(text));
+        body.insert("target".into(), json!(target));
+        body.insert("format".into(), json!("text"));
+        if from != "auto" {
+            body.insert("source".into(), json!(schema_of("google", from)));
+        }
+        let headers = vec![
+            ("content-type", "application/json".to_string()),
+            ("accept", "application/json".to_string()),
+        ];
+        let query = vec![("key", key.trim().to_string())];
+        let resp = client
+            .send(
+                reqwest::Method::POST,
+                "https://translation.googleapis.com/language/translate/v2",
+                &headers,
+                &query,
+                Some(reqwest::Body::from(Value::Object(body).to_string())),
+                Some(std::time::Duration::from_secs(15)),
+            )
+            .await
+            .map_err(|e| e.friendly("google_cloud"))?;
+        let val: Value = serde_json::from_str(&resp.text).unwrap_or_else(|_| json!({}));
+        if !resp.status.is_success() {
+            let msg = val
+                .pointer("/error/message")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| truncate(&val.to_string(), 160));
+            return Err(format!(
+                "Google Cloud 翻译请求失败（HTTP {}）：{}",
+                resp.status.as_u16(),
+                msg
+            ));
+        }
+        if let Some(t) = val
+            .pointer("/data/translations/0/translatedText")
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            return Ok(TranslateResult::text("google_cloud", t.trim()));
+        }
+        Err(format!(
+            "Google Cloud 翻译返回异常：{}",
+            truncate(&val.to_string(), 160)
+        ))
+    }
+}
+
+// ---------- 火山翻译（免 Key） ----------
+pub struct Volcengine;
+fn volc_lang(key: &str) -> String {
+    match key {
+        "auto" => "detect".into(),
+        "zh_cn" | "zh_tw" => "zh".into(),
+        "pt_pt" | "pt_br" | "pt" => "pt".into(),
+        "nb_no" | "nn_no" => "no".into(),
+        other => other.into(),
+    }
+}
+
+#[async_trait]
+impl TranslateService for Volcengine {
+    fn name(&self) -> &'static str {
+        "volcengine"
+    }
+    async fn translate(
+        &self,
+        client: &HttpClient,
+        text: &str,
+        from: &str,
+        to: &str,
+        _ctx: &TranslateContext,
+    ) -> Result<TranslateResult, String> {
+        let body = json!({
+            "source_language": volc_lang(from),
+            "target_language": volc_lang(to),
+            "text": text
+        });
+        let headers = vec![
+            ("content-type", "application/json".to_string()),
+            ("accept", "application/json".to_string()),
+            ("origin", "https://translate.volcengine.com".to_string()),
+            ("referer", "https://translate.volcengine.com/".to_string()),
+            (
+                "user-agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/133.0.0.0 Safari/537.36"
+                    .to_string(),
+            ),
+        ];
+        let resp = client
+            .send(
+                reqwest::Method::POST,
+                "https://translate.volcengine.com/crx/translate/v1/",
+                &headers,
+                &[],
+                Some(reqwest::Body::from(body.to_string())),
+                Some(std::time::Duration::from_secs(15)),
+            )
+            .await
+            .map_err(|e| e.friendly("volcengine"))?;
+        let val: Value = serde_json::from_str(&resp.text).unwrap_or_else(|_| json!({}));
+        if !resp.status.is_success() {
+            return Err(format!(
+                "火山翻译请求失败（HTTP {}）：{}",
+                resp.status.as_u16(),
+                truncate(&val.to_string(), 140)
+            ));
+        }
+        if let Some(t) = val
+            .get("translation")
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            return Ok(TranslateResult::text("volcengine", t.trim()));
+        }
+        let msg = val
+            .pointer("/base_resp/status_message")
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        Err(format!(
+            "火山翻译返回异常{}：{}",
+            if msg.is_empty() {
+                String::new()
+            } else {
+                format!("：{msg}")
+            },
+            truncate(&val.to_string(), 140)
+        ))
+    }
+}
+
+// ---------- 腾讯翻译君（免 Key） ----------
+pub struct Tencent;
+fn tencent_lang(key: &str) -> String {
+    match key {
+        "zh_cn" | "zh_tw" => "zh".into(),
+        "pt_pt" | "pt_br" | "pt" => "pt".into(),
+        "nb_no" | "nn_no" => "no".into(),
+        other => other.into(),
+    }
+}
+
+fn guess_source_lang(text: &str, target: &str) -> String {
+    let has_kana = text.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c));
+    let has_hangul = text.chars().any(|c| ('\u{ac00}'..='\u{d7af}').contains(&c));
+    let has_cjk = text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+    let src = if has_kana {
+        "ja"
+    } else if has_hangul {
+        "ko"
+    } else if has_cjk {
+        "zh"
+    } else {
+        "en"
+    };
+    if src == target {
+        if target == "zh" {
+            "en".into()
+        } else {
+            "zh".into()
+        }
+    } else {
+        src.into()
+    }
+}
+
+#[async_trait]
+impl TranslateService for Tencent {
+    fn name(&self) -> &'static str {
+        "tencent"
+    }
+    async fn translate(
+        &self,
+        client: &HttpClient,
+        text: &str,
+        from: &str,
+        to: &str,
+        ctx: &TranslateContext,
+    ) -> Result<TranslateResult, String> {
+        let target = tencent_lang(to);
+        let source = if from == "auto" {
+            if let Some(d) = ctx
+                .detect
+                .as_deref()
+                .filter(|d| !d.is_empty() && *d != "auto")
+            {
+                tencent_lang(d)
+            } else {
+                guess_source_lang(text, &target)
+            }
+        } else {
+            tencent_lang(from)
+        };
+        let candidate = format!("{}|{}", source, target);
+        let query = vec![
+            ("source", "auto".to_string()),
+            ("target", "auto".to_string()),
+            ("sourceText", text.to_string()),
+            ("platform", "WeChat_APP".to_string()),
+            ("guid", "oqdgX0SIwhvM0TmqzTHghWBvfk22".to_string()),
+            ("candidateLangs", candidate),
+        ];
+        let headers = vec![
+            (
+                "user-agent",
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 16_3_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.32(0x18002035) NetType/WIFI Language/zh_TW"
+                    .to_string(),
+            ),
+            ("accept", "application/json".to_string()),
+            (
+                "referer",
+                "https://servicewechat.com/wxb1070eabc6f9107e/117/page-frame.html".to_string(),
+            ),
+        ];
+        let resp = client
+            .send(
+                reqwest::Method::GET,
+                "https://wxapp.translator.qq.com/api/translate",
+                &headers,
+                &query,
+                None,
+                Some(std::time::Duration::from_secs(15)),
+            )
+            .await
+            .map_err(|e| e.friendly("tencent"))?;
+        let val: Value = serde_json::from_str(&resp.text).unwrap_or_else(|_| json!({}));
+        if !resp.status.is_success() {
+            return Err(format!(
+                "腾讯翻译君请求失败（HTTP {}）：{}",
+                resp.status.as_u16(),
+                truncate(&val.to_string(), 140)
+            ));
+        }
+        if let Some(t) = val
+            .get("targetText")
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            return Ok(TranslateResult::text("tencent", t.trim()));
+        }
+        Err(format!(
+            "腾讯翻译君返回异常：{}",
+            truncate(&val.to_string(), 160)
+        ))
+    }
+}
+
 pub struct NotImplemented(pub &'static str);
 #[async_trait]
 impl TranslateService for NotImplemented {
@@ -1378,6 +1713,7 @@ impl TranslateService for NotImplemented {
 pub fn make(name: &str) -> Option<Box<dyn TranslateService>> {
     match name {
         "google" => Some(Box::new(Google)),
+        "google_cloud" => Some(Box::new(GoogleCloud)),
         "geminipro" => Some(Box::new(Gemini)),
         "openai" => Some(Box::new(OpenAiLike {
             name: "openai",
@@ -1400,6 +1736,8 @@ pub fn make(name: &str) -> Option<Box<dyn TranslateService>> {
         "niutrans" => Some(Box::new(NiuTrans)),
         "caiyun" => Some(Box::new(Caiyun)),
         "transmart" => Some(Box::new(Transmart)),
+        "volcengine" => Some(Box::new(Volcengine)),
+        "tencent" => Some(Box::new(Tencent)),
         "baidu_field" => Some(Box::new(BaiduField)),
         other if crate::builtin_names().contains(&other) => {
             Some(Box::new(NotImplemented(leak_name(other))))
