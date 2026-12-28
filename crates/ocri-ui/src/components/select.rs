@@ -7,9 +7,7 @@
 use crate::components::lang_select::{render_lang_menu_with_width, LangMenuFrame, LangTrigger};
 use crate::theme::animation::{ease_out_cubic, Spring};
 use crate::theme::tokens::{motion, ColorTokens};
-use gpui_kit::prelude::*;
 use gpui_kit::*;
-use std::rc::Rc;
 use std::time::Instant;
 
 pub type SelectMenuFrame = LangMenuFrame;

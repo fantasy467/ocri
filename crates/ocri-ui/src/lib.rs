@@ -7,13 +7,14 @@ mod views;
 
 use crate::components::lang_select::LangMenuFrame;
 use crate::theme::animation::Spring;
-use crate::theme::tokens::{motion, palette_by_id, DEFAULT_PALETTE_ID};
+use crate::theme::tokens::{motion, palette_by_id, ColorTokens, DEFAULT_PALETTE_ID};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 use ocri_core::{Config, TranslateData};
 use ocri_engine::{
     client_from_config, idle_cards, recognize_chain, translate_one, CustomOcrForm,
-    CustomTranslateForm, HttpClient, SettingsForm, DEFAULT_HOTKEY,
+    CustomTranslateForm, HttpClient, SettingsForm, DEFAULT_HOTKEY, DEFAULT_PIN_HOTKEY,
+    DEFAULT_SCREENSHOT_HOTKEY,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -479,6 +480,72 @@ pub(crate) enum HotkeyCapture {
     Set(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum HotkeySlot {
+    Ocr,
+    Screenshot,
+    Pin,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CaptureOrigin {
+    Ocr,
+    Screenshot,
+    PinSelect,
+}
+
+enum UiEvent {
+    Capture {
+        origin: CaptureOrigin,
+        restore_main: bool,
+        result: Result<ocri_platform::ScreenshotOutcome, String>,
+    },
+    PinClipboard {
+        result: Result<(), String>,
+    },
+}
+
+fn hsla_to_rgb_u32(color: Hsla) -> u32 {
+    let rgb = color.to_rgb();
+    let r = (rgb.r.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let g = (rgb.g.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let b = (rgb.b.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (r << 16) | (g << 8) | b
+}
+
+fn screenshot_theme_from_tokens(tokens: &ColorTokens) -> ocri_platform::ScreenshotTheme {
+    ocri_platform::ScreenshotTheme {
+        surface: hsla_to_rgb_u32(tokens.surface_container_low),
+        on_surface: hsla_to_rgb_u32(tokens.on_surface),
+        primary: hsla_to_rgb_u32(tokens.primary),
+        on_primary: hsla_to_rgb_u32(tokens.on_primary),
+    }
+}
+
+fn build_screenshot_options(
+    config: &Config,
+    mode: ocri_platform::ScreenshotMode,
+) -> ocri_platform::ScreenshotOptions {
+    let dark = config.string("app_theme", "system") == "dark";
+    let palette = config.string("app_palette", DEFAULT_PALETTE_ID);
+    let tokens = ColorTokens::for_palette(&palette, dark);
+    let hover_window =
+        mode != ocri_platform::ScreenshotMode::Ocr && config.bool("screenshot_hover_window", true);
+    ocri_platform::ScreenshotOptions {
+        mode,
+        hover_window,
+        auto_save: config.bool("screenshot_auto_save", true),
+        save_dir: config.string("screenshot_save_dir", ""),
+        toolbar: ocri_platform::ScreenshotToolbarFlags {
+            save: config.bool("screenshot_toolbar_save", true),
+            copy: config.bool("screenshot_toolbar_copy", true),
+            pin: config.bool("screenshot_toolbar_pin", true),
+            ocr: config.bool("screenshot_toolbar_ocr", true),
+        },
+        theme: screenshot_theme_from_tokens(&tokens),
+    }
+}
+
 fn normalize_hotkey_key(lower: &str) -> Option<&'static str> {
     let fixed = match lower {
         "space" => Some("Space"),
@@ -705,6 +772,17 @@ pub(crate) struct TranslateApp {
     openai_model: Entity<InputState>,
     deepl_key: Entity<InputState>,
     hotkey_text: String,
+    pub(crate) screenshot_hotkey_text: String,
+    pub(crate) pin_hotkey_text: String,
+    pub(crate) hotkey_target: HotkeySlot,
+    pub(crate) screenshot_hover_window: bool,
+    pub(crate) screenshot_auto_save: bool,
+    screenshot_save_dir_input: Entity<InputState>,
+    pub(crate) screenshot_toolbar_save: bool,
+    pub(crate) screenshot_toolbar_copy: bool,
+    pub(crate) screenshot_toolbar_pin: bool,
+    pub(crate) screenshot_toolbar_ocr: bool,
+    pub(crate) pin_hotkey_clipboard: bool,
     pub(crate) open_lang_menu: Option<LangMenuSide>,
     pub(crate) menu_anim: LangMenuAnim,
     pub(crate) tab_transition: TabTransition,
@@ -722,7 +800,7 @@ pub(crate) struct TranslateApp {
     recording_hotkey: bool,
     hotkey_suspended: bool,
     focus_handle: gpui::FocusHandle,
-    capture_tx: Sender<Result<Vec<u8>, String>>,
+    capture_tx: Sender<UiEvent>,
     pending_ocr_text: Option<String>,
     focus_input_next_render: bool,
     /// 浮窗是否因点击窗口外部被用户收起（OCR 仍在进行时不重新弹窗打扰）。
@@ -802,19 +880,47 @@ pub(crate) fn build_idle_cards(config: &Config) -> Vec<ResultCard> {
         .collect()
 }
 
-fn run_capture_thread(tx: Sender<Result<Vec<u8>, String>>) -> Result<(), String> {
-    ocri_platform::minimize_main_window();
-    std::thread::sleep(Duration::from_millis(180));
-    let res = ocri_platform::capture_selection();
-    // 截屏结果统一交回 UI 线程：先切回翻译页并恢复/置前窗口，再开始 OCR，
-    // 避免后台线程直接聚焦导致仍停留在设置页或隐藏到托盘时无法弹出。
-    match tx.send(res) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            ocri_platform::focus_main_window();
-            Err("OCR 结果通道已关闭".to_string())
+fn spawn_capture_worker(
+    tx: Sender<UiEvent>,
+    origin: CaptureOrigin,
+    mode: ocri_platform::ScreenshotMode,
+    config: Config,
+) {
+    std::thread::spawn(move || {
+        let result = (|| {
+            let restore_main = if origin == CaptureOrigin::Ocr {
+                ocri_platform::minimize_main_window();
+                std::thread::sleep(Duration::from_millis(180));
+                false
+            } else {
+                let visible = ocri_platform::main_window_is_visible();
+                if visible {
+                    ocri_platform::minimize_main_window();
+                    std::thread::sleep(Duration::from_millis(180));
+                }
+                visible
+            };
+            let options = build_screenshot_options(&config, mode);
+            let res = ocri_platform::capture_screenshot(options);
+            (restore_main, res)
+        })();
+        let (restore_main, res) = result;
+        let _ = tx.send(UiEvent::Capture {
+            origin,
+            restore_main,
+            result: res,
+        });
+    });
+}
+
+fn spawn_pin_clipboard_worker(tx: Sender<UiEvent>) {
+    std::thread::spawn(move || {
+        let result = ocri_platform::create_pin_from_clipboard();
+        if let Err(e) = &result {
+            log::warn!("贴图失败：{}", e);
         }
-    }
+        let _ = tx.send(UiEvent::PinClipboard { result });
+    });
 }
 
 impl TranslateApp {
@@ -1032,10 +1138,28 @@ impl TranslateApp {
         let openai_key = mk_input(window, cx, &form.openai_key, "API Key");
         let openai_model = mk_input(window, cx, &form.openai_model, "gpt-4o-mini");
         let deepl_key = mk_input(window, cx, &form.deepl_key, "DeepL API Key");
+        let default_save_dir = ocri_platform::default_screenshot_dir();
+        let screenshot_save_dir_input = mk_input(
+            window,
+            cx,
+            &form.screenshot_save_dir,
+            &format!("留空使用默认目录：{default_save_dir}"),
+        );
         let hotkey = form.hotkey.clone();
         let hotkey_text = hotkey.clone();
+        let screenshot_hotkey_text = form.screenshot_hotkey.clone();
+        let pin_hotkey_text = form.pin_hotkey.clone();
+        let screenshot_hover_window = form.screenshot_hover_window;
+        let screenshot_auto_save = form.screenshot_auto_save;
+        let screenshot_toolbar_save = form.screenshot_toolbar_save;
+        let screenshot_toolbar_copy = form.screenshot_toolbar_copy;
+        let screenshot_toolbar_pin = form.screenshot_toolbar_pin;
+        let screenshot_toolbar_ocr = form.screenshot_toolbar_ocr;
+        let pin_hotkey_clipboard = form.pin_hotkey_clipboard;
         let focus_handle = cx.focus_handle();
-        let (tx, rx) = std::sync::mpsc::channel::<Result<Vec<u8>, String>>();
+        let (tx, rx) = std::sync::mpsc::channel::<UiEvent>();
+        let (pin_ocr_tx, pin_ocr_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        ocri_platform::set_pin_ocr_sender(pin_ocr_tx);
         let mut this = Self {
             pinned: config.bool("translate_always_on_top", false),
             config,
@@ -1095,6 +1219,17 @@ impl TranslateApp {
             openai_model,
             deepl_key,
             hotkey_text,
+            screenshot_hotkey_text,
+            pin_hotkey_text,
+            hotkey_target: HotkeySlot::Ocr,
+            screenshot_hover_window,
+            screenshot_auto_save,
+            screenshot_save_dir_input: screenshot_save_dir_input.clone(),
+            screenshot_toolbar_save,
+            screenshot_toolbar_copy,
+            screenshot_toolbar_pin,
+            screenshot_toolbar_ocr,
+            pin_hotkey_clipboard,
             open_lang_menu: None,
             menu_anim: LangMenuAnim::settled(),
             tab_transition: TabTransition::settled(),
@@ -1171,6 +1306,7 @@ impl TranslateApp {
             this.openai_key.clone(),
             this.openai_model.clone(),
             this.deepl_key.clone(),
+            this.screenshot_save_dir_input.clone(),
         ];
         for entry in &this.custom_translate {
             auto_inputs.extend([
@@ -1211,16 +1347,46 @@ impl TranslateApp {
             })
             .detach();
         }
-        // 全局快捷键：触发选区截图（与顶栏「OCR」按钮走同一条管线）。
-        let hotkey_tx = tx.clone();
-        if let Err(e) = ocri_platform::start_hotkey_listener(&hotkey, move || {
-            let t = hotkey_tx.clone();
-            std::thread::spawn(move || {
-                if let Err(err) = run_capture_thread(t) {
-                    log::warn!("OCR 截图线程失败：{}", err);
+        // 全局快捷键：OCR 识屏 / 截图 / 贴图三个独立快捷键，分别触发独立回调。
+        let hotkey_tx_ocr = tx.clone();
+        let hotkey_cfg_ocr = this.config.clone();
+        let hotkey_tx_shot = tx.clone();
+        let hotkey_cfg_shot = this.config.clone();
+        let hotkey_tx_pin = tx.clone();
+        let hotkey_cfg_pin = this.config.clone();
+        if let Err(e) = ocri_platform::start_hotkey_listeners(
+            &this.hotkey_text,
+            move || {
+                spawn_capture_worker(
+                    hotkey_tx_ocr.clone(),
+                    CaptureOrigin::Ocr,
+                    ocri_platform::ScreenshotMode::Ocr,
+                    hotkey_cfg_ocr.clone(),
+                );
+            },
+            &this.screenshot_hotkey_text,
+            move || {
+                spawn_capture_worker(
+                    hotkey_tx_shot.clone(),
+                    CaptureOrigin::Screenshot,
+                    ocri_platform::ScreenshotMode::Screenshot,
+                    hotkey_cfg_shot.clone(),
+                );
+            },
+            &this.pin_hotkey_text,
+            move || {
+                if hotkey_cfg_pin.bool("pin_hotkey_clipboard", true) {
+                    spawn_pin_clipboard_worker(hotkey_tx_pin.clone());
+                } else {
+                    spawn_capture_worker(
+                        hotkey_tx_pin.clone(),
+                        CaptureOrigin::PinSelect,
+                        ocri_platform::ScreenshotMode::Pin,
+                        hotkey_cfg_pin.clone(),
+                    );
                 }
-            });
-        }) {
+            },
+        ) {
             log::warn!("全局快捷键未生效：{}", e);
             #[cfg(windows)]
             {
@@ -1232,15 +1398,25 @@ impl TranslateApp {
             }
         }
         let _ = service_count;
-        // 轮询选区结果并交给应用处理。
+        // 轮询截图结果、贴图结果与贴图右键 OCR 事件并交给应用处理。
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
                 .timer(Duration::from_millis(100))
                 .await;
             // RapidOCR 会话空闲 40 秒后释放 ONNX 运行时占用，降低常驻内存。
             ocri_engine::rapidocr_idle_tick();
-            while let Ok(res) = rx.try_recv() {
-                let _ = this.update(cx, |app, cx| app.on_capture_result(res, cx));
+            while let Ok(event) = rx.try_recv() {
+                let _ = this.update(cx, |app, cx| match event {
+                    UiEvent::Capture {
+                        origin,
+                        restore_main,
+                        result,
+                    } => app.on_screenshot_event(origin, restore_main, result, cx),
+                    UiEvent::PinClipboard { result } => app.on_pin_clipboard_result(result, cx),
+                });
+            }
+            while let Ok(png) = pin_ocr_rx.try_recv() {
+                let _ = this.update(cx, |app, cx| app.begin_ocr_png(png, cx));
             }
         })
         .detach();
@@ -1370,12 +1546,12 @@ impl TranslateApp {
         self.ocr_busy = true;
         self.status_line = "正在选择截图区域…（Esc / 右键取消）".into();
         cx.notify();
-        let tx = self.capture_tx.clone();
-        std::thread::spawn(move || {
-            if let Err(e) = run_capture_thread(tx) {
-                log::warn!("OCR 截图线程失败：{}", e);
-            }
-        });
+        spawn_capture_worker(
+            self.capture_tx.clone(),
+            CaptureOrigin::Ocr,
+            ocri_platform::ScreenshotMode::Ocr,
+            self.config.clone(),
+        );
     }
 
     /// OCR 触发后统一回到翻译页：退出设置页、结束快捷键录制并关闭语言菜单。
@@ -1400,69 +1576,130 @@ impl TranslateApp {
         }
     }
 
-    fn on_capture_result(&mut self, res: Result<Vec<u8>, String>, cx: &mut Context<Self>) {
-        match res {
-            Err(e) if e == "已取消截图" => {
-                self.ocr_busy = false;
-                self.status_line = "已取消截图".into();
-                self.focus_input_next_render = !self.show_settings;
-                self.present_main_window(cx);
+    fn begin_ocr_png(&mut self, png: Vec<u8>, cx: &mut Context<Self>) {
+        // 选区完成立即退出设置页并显示翻译页，OCR 结果返回后填入输入框；
+        // 无论触发前在设置页还是隐藏到托盘，都能弹出翻译窗口。
+        self.return_to_translate_for_ocr();
+        self.ocr_busy = true;
+        self.status_line = "正在 OCR 识别…".into();
+        self.present_main_window(cx);
+        cx.notify();
+        let client = self.client.clone();
+        let config = self.config.clone();
+        let lang = self.from.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    ui_runtime().block_on(async move {
+                        recognize_chain(&client, &config, &png, &lang).await
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.ocr_busy = false;
+                match res {
+                    Ok(outcome) => {
+                        // 每次 OCR 识别结果自动写入剪贴板，同时回填输入框并翻译。
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                            outcome.text.clone(),
+                        ));
+                        app.pending_ocr_text = Some(outcome.text);
+                        app.status_line =
+                            format!("{} 识别完成，已复制到剪贴板并自动翻译", outcome.service);
+                    }
+                    Err(e) => {
+                        app.status_line = format!("OCR 失败：{}", e);
+                    }
+                }
+                app.focus_input_next_render = true;
+                // 用户若已在识别期间点击空白处收起浮窗，结果回填但不要再次弹窗打扰。
+                if !app.popup_dismissed {
+                    app.present_main_window(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn restore_main_if_needed(&mut self, restore_main: bool, cx: &mut Context<Self>) {
+        if restore_main {
+            ocri_platform::focus_main_window();
+        }
+        cx.notify();
+    }
+
+    fn on_screenshot_event(
+        &mut self,
+        origin: CaptureOrigin,
+        restore_main: bool,
+        result: Result<ocri_platform::ScreenshotOutcome, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(ocri_platform::ScreenshotOutcome::Ocr { png }) => {
+                self.begin_ocr_png(png, cx);
+            }
+            Ok(ocri_platform::ScreenshotOutcome::Saved { path }) => {
+                log::info!("截图已保存：{}", path);
+                self.status_line = format!("截图已保存：{path}");
+                self.restore_main_if_needed(restore_main, cx);
+            }
+            Ok(ocri_platform::ScreenshotOutcome::Copied) => {
+                self.status_line = "已复制截图到剪贴板".into();
+                self.restore_main_if_needed(restore_main, cx);
+            }
+            Ok(ocri_platform::ScreenshotOutcome::Pin { png, x, y }) => {
+                match ocri_platform::create_pin_from_png(png, Some(x), Some(y)) {
+                    Ok(()) => {
+                        self.status_line = "已贴图".into();
+                    }
+                    Err(e) => {
+                        log::warn!("贴图失败：{}", e);
+                        self.status_line = format!("贴图失败：{e}");
+                    }
+                }
+                self.restore_main_if_needed(restore_main, cx);
+            }
+            Ok(ocri_platform::ScreenshotOutcome::Cancelled) => {
+                if origin == CaptureOrigin::Ocr {
+                    self.ocr_busy = false;
+                    self.status_line = "已取消截图".into();
+                    self.focus_input_next_render = !self.show_settings;
+                    self.present_main_window(cx);
+                    cx.notify();
+                } else {
+                    self.status_line = "已取消截图".into();
+                    self.restore_main_if_needed(restore_main, cx);
+                }
+            }
+            Err(e) => {
+                log::warn!("截图失败：{}", e);
+                if origin == CaptureOrigin::Ocr {
+                    self.ocr_busy = false;
+                    self.status_line = format!("截图失败：{}", e);
+                    self.focus_input_next_render = !self.show_settings;
+                    self.present_main_window(cx);
+                    cx.notify();
+                } else {
+                    self.status_line = format!("截图失败：{}", e);
+                    self.restore_main_if_needed(restore_main, cx);
+                }
+            }
+        }
+    }
+
+    fn on_pin_clipboard_result(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
+        match result {
+            Ok(()) => {
+                self.status_line = "已贴出剪贴板图片".into();
                 cx.notify();
             }
             Err(e) => {
-                self.ocr_busy = false;
-                self.status_line = format!("截图失败：{}", e);
-                self.focus_input_next_render = !self.show_settings;
+                self.status_line = format!("贴图失败：{e}");
                 self.present_main_window(cx);
                 cx.notify();
-            }
-            Ok(png) => {
-                // 选区完成立即退出设置页并显示翻译页，OCR 结果返回后填入输入框；
-                // 无论触发前在设置页还是隐藏到托盘，都能弹出翻译窗口。
-                self.return_to_translate_for_ocr();
-                self.ocr_busy = true;
-                self.status_line = "正在 OCR 识别…".into();
-                self.present_main_window(cx);
-                cx.notify();
-                let client = self.client.clone();
-                let config = self.config.clone();
-                let lang = self.from.clone();
-                cx.spawn(async move |this, cx| {
-                    let res = cx
-                        .background_executor()
-                        .spawn(async move {
-                            ui_runtime().block_on(async move {
-                                recognize_chain(&client, &config, &png, &lang).await
-                            })
-                        })
-                        .await;
-                    let _ = this.update(cx, |app, cx| {
-                        app.ocr_busy = false;
-                        match res {
-                            Ok(outcome) => {
-                                // 每次 OCR 识别结果自动写入剪贴板，同时回填输入框并翻译。
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                    outcome.text.clone(),
-                                ));
-                                app.pending_ocr_text = Some(outcome.text);
-                                app.status_line = format!(
-                                    "{} 识别完成，已复制到剪贴板并自动翻译",
-                                    outcome.service
-                                );
-                            }
-                            Err(e) => {
-                                app.status_line = format!("OCR 失败：{}", e);
-                            }
-                        }
-                        app.focus_input_next_render = true;
-                        // 用户若已在识别期间点击空白处收起浮窗，结果回填但不要再次弹窗打扰。
-                        if !app.popup_dismissed {
-                            app.present_main_window(cx);
-                        }
-                        cx.notify();
-                    });
-                })
-                .detach();
             }
         }
     }
@@ -1533,6 +1770,16 @@ impl TranslateApp {
             })
             .collect();
         form.hotkey = self.hotkey_text.clone();
+        form.screenshot_hotkey = self.screenshot_hotkey_text.clone();
+        form.pin_hotkey = self.pin_hotkey_text.clone();
+        form.screenshot_hover_window = self.screenshot_hover_window;
+        form.screenshot_auto_save = self.screenshot_auto_save;
+        form.screenshot_save_dir = val(&self.screenshot_save_dir_input);
+        form.screenshot_toolbar_save = self.screenshot_toolbar_save;
+        form.screenshot_toolbar_copy = self.screenshot_toolbar_copy;
+        form.screenshot_toolbar_pin = self.screenshot_toolbar_pin;
+        form.screenshot_toolbar_ocr = self.screenshot_toolbar_ocr;
+        form.pin_hotkey_clipboard = self.pin_hotkey_clipboard;
         form
     }
 
@@ -1894,6 +2141,10 @@ impl TranslateApp {
 
     fn apply_settings_now(&mut self, cx: &mut Context<Self>) {
         let old_hotkey = self.config.string("ocr_hotkey", DEFAULT_HOTKEY);
+        let old_screenshot_hotkey = self
+            .config
+            .string("screenshot_hotkey", DEFAULT_SCREENSHOT_HOTKEY);
+        let old_pin_hotkey = self.config.string("pin_hotkey", DEFAULT_PIN_HOTKEY);
         let form = self.collect_settings_form(cx);
         let report = form.apply(&self.config);
         if let Err(e) = ocri_platform::set_auto_start(form.auto_start) {
@@ -1901,18 +2152,31 @@ impl TranslateApp {
         }
         self.hotkey_suspended = false;
         #[cfg(windows)]
-        let hotkey_res =
-            ocri_platform::update_hotkey(&self.config.string("ocr_hotkey", DEFAULT_HOTKEY));
+        let hotkey_res = ocri_platform::update_hotkeys(
+            &self.config.string("ocr_hotkey", DEFAULT_HOTKEY),
+            &self
+                .config
+                .string("screenshot_hotkey", DEFAULT_SCREENSHOT_HOTKEY),
+            &self.config.string("pin_hotkey", DEFAULT_PIN_HOTKEY),
+        );
         #[cfg(not(windows))]
         let hotkey_res: Result<(), String> = Ok(());
         if let Err(e) = hotkey_res {
-            // 新快捷键注册失败时回滚配置里的热键，运行中继续使用旧热键。
+            // 任意快捷键注册失败时整体回滚配置，运行中继续使用旧热键。
             self.config.set("ocr_hotkey", serde_json::json!(old_hotkey));
+            self.config.set(
+                "screenshot_hotkey",
+                serde_json::json!(old_screenshot_hotkey),
+            );
+            self.config
+                .set("pin_hotkey", serde_json::json!(old_pin_hotkey));
             self.hotkey_text = old_hotkey.clone();
+            self.screenshot_hotkey_text = old_screenshot_hotkey;
+            self.pin_hotkey_text = old_pin_hotkey;
             self.save_status = if report.proxy_error {
                 format!("{}；{}", report.status_message(), e)
             } else {
-                format!("{}；已保留原快捷键 {}", e, old_hotkey)
+                format!("{}；已保留原快捷键", e)
             };
         } else if report.proxy_error {
             self.save_status = report.status_message().to_string();
@@ -2162,7 +2426,7 @@ impl TranslateApp {
     pub(crate) fn cancel_hotkey_recording(&mut self) {
         self.recording_hotkey = false;
         if self.hotkey_suspended {
-            let _ = ocri_platform::resume_hotkey();
+            let _ = ocri_platform::resume_hotkeys();
             self.hotkey_suspended = false;
         }
     }

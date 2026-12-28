@@ -16,5 +16,5 @@ pub use selftest::{test_ocr_service, test_translate_service};
 pub use services::{idle_cards, service_display, translate_one, ServiceCardMeta};
 pub use settings::{
     toggle_states, CustomOcrForm, CustomTranslateForm, SaveReport, SettingsForm, DEFAULT_HOTKEY,
-    OCR_CHOICES, TRANSLATE_CHOICES,
+    DEFAULT_PIN_HOTKEY, DEFAULT_SCREENSHOT_HOTKEY, OCR_CHOICES, TRANSLATE_CHOICES,
 };

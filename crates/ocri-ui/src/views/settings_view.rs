@@ -11,7 +11,7 @@ use crate::theme::input_mode;
 use crate::theme::tokens::{
     ColorTokens, PaletteDef, ShapeScale, Spacing, StyledTypeExt, TypeToken, PALETTES,
 };
-use crate::{HotkeyCapture, OcrEntry, ServiceTestState, TranslateApp, TranslateEntry};
+use crate::{HotkeyCapture, HotkeySlot, OcrEntry, ServiceTestState, TranslateApp, TranslateEntry};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
@@ -704,6 +704,60 @@ fn render_auto_start_card(
         .into_any_element()
 }
 
+fn render_hotkey_row(
+    app: &mut TranslateApp,
+    tokens: &ColorTokens,
+    window: &mut Window,
+    cx: &mut Context<TranslateApp>,
+    id: &'static str,
+    title: &'static str,
+    slot: HotkeySlot,
+) -> AnyElement {
+    let mono_font = cx.theme().mono_font_family.clone();
+    let active = app.recording_hotkey && app.hotkey_target == slot;
+    let value = match slot {
+        HotkeySlot::Ocr => app.hotkey_text.as_str(),
+        HotkeySlot::Screenshot => app.screenshot_hotkey_text.as_str(),
+        HotkeySlot::Pin => app.pin_hotkey_text.as_str(),
+    };
+    let recorder_text = if active { "按快捷键…" } else { value };
+    let recorder = HotkeyRecorder::new(id, recorder_text.to_string(), active, mono_font)
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if this.recording_hotkey && this.hotkey_target == slot {
+                this.cancel_hotkey_recording();
+                this.save_status = "已取消录制".to_string();
+            } else {
+                if this.recording_hotkey {
+                    this.cancel_hotkey_recording();
+                }
+                this.hotkey_target = slot;
+                this.recording_hotkey = true;
+                if !this.hotkey_suspended {
+                    let _ = ocri_platform::suspend_hotkeys();
+                    this.hotkey_suspended = true;
+                }
+                this.focus_handle.focus(window, cx);
+                this.save_status.clear();
+            }
+            cx.notify();
+        }))
+        .render(tokens, window, cx);
+    h_flex()
+        .w_full()
+        .min_h(px(42.))
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .child(
+            div()
+                .md3e_type(TypeToken::TitleSmall)
+                .text_color(tokens.on_surface)
+                .child(title),
+        )
+        .child(recorder)
+        .into_any_element()
+}
+
 fn render_hotkey_card(
     app: &mut TranslateApp,
     tokens: &ColorTokens,
@@ -711,52 +765,223 @@ fn render_hotkey_card(
     window: &mut Window,
     cx: &mut Context<TranslateApp>,
 ) -> AnyElement {
-    let mono_font = cx.theme().mono_font_family.clone();
-    let recorder_text = if app.recording_hotkey {
-        "按快捷键…"
-    } else {
-        app.hotkey_text.as_str()
-    };
-    let recorder = HotkeyRecorder::new(
+    let ocr_row = render_hotkey_row(
+        app,
+        tokens,
+        window,
+        cx,
         "hotkey-recorder",
-        recorder_text.to_string(),
-        app.recording_hotkey,
-        mono_font,
-    )
-    .on_click(cx.listener(|this, _, window, cx| {
-        if this.recording_hotkey {
-            this.cancel_hotkey_recording();
-            this.save_status = "已取消录制".to_string();
-        } else {
-            this.recording_hotkey = true;
-            if !this.hotkey_suspended {
-                let _ = ocri_platform::suspend_hotkey();
-                this.hotkey_suspended = true;
-            }
-            this.focus_handle.focus(window, cx);
-            this.save_status.clear();
-        }
-        cx.notify();
-    }))
-    .render(tokens, window, cx);
-
+        "OCR 识屏快捷键",
+        HotkeySlot::Ocr,
+    );
+    let shot_row = render_hotkey_row(
+        app,
+        tokens,
+        window,
+        cx,
+        "screenshot-hotkey-recorder",
+        "截图快捷键",
+        HotkeySlot::Screenshot,
+    );
+    let pin_row = render_hotkey_row(
+        app,
+        tokens,
+        window,
+        cx,
+        "pin-hotkey-recorder",
+        "贴图快捷键",
+        HotkeySlot::Pin,
+    );
     Card::outlined(tokens, dark)
         .px(px(14.))
+        .child(ocr_row)
+        .child(shot_row)
+        .child(pin_row)
+        .into_any_element()
+}
+
+fn render_setting_switch_row(
+    app: &mut TranslateApp,
+    tokens: &ColorTokens,
+    _dark: bool,
+    window: &mut Window,
+    cx: &mut Context<TranslateApp>,
+    id: &'static str,
+    title: &'static str,
+    desc: &'static str,
+    get: fn(&TranslateApp) -> bool,
+    set: fn(&mut TranslateApp, bool),
+) -> AnyElement {
+    let pressed = app.pressed_switch.as_deref() == Some(id);
+    let switch = Switch::new(id, get(app))
+        .pressed(pressed)
+        .on_mouse_down(cx.listener(move |this, _, _, cx| {
+            this.pressed_switch = Some(id.to_string());
+            cx.notify();
+        }))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let on = !get(this);
+            set(this, on);
+            this.apply_settings_now(cx);
+            this.save_status = "已自动保存并立即生效".to_string();
+            cx.notify();
+        }))
+        .render(tokens, window, cx);
+    h_flex()
+        .w_full()
+        .min_h(px(40.))
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
         .child(
-            h_flex()
-                .w_full()
-                .h(px(42.))
-                .items_center()
-                .justify_between()
-                .gap(px(12.))
+            v_flex()
+                .flex_1()
+                .min_w(px(0.))
+                .gap(px(2.))
                 .child(
                     div()
                         .md3e_type(TypeToken::TitleSmall)
                         .text_color(tokens.on_surface)
-                        .child("OCR 截图快捷键"),
+                        .child(title),
                 )
-                .child(recorder),
+                .child(
+                    div()
+                        .md3e_type(TypeToken::LabelSmall)
+                        .text_color(tokens.on_surface_variant)
+                        .child(desc),
+                ),
         )
+        .child(switch)
+        .into_any_element()
+}
+
+fn render_screenshot_card(
+    app: &mut TranslateApp,
+    tokens: &ColorTokens,
+    dark: bool,
+    window: &mut Window,
+    cx: &mut Context<TranslateApp>,
+) -> AnyElement {
+    let auto_save_row = render_setting_switch_row(
+        app,
+        tokens,
+        dark,
+        window,
+        cx,
+        "screenshot-auto-save-switch",
+        "截图后自动保存到自定义目录",
+        "开启：单击窗口或拖动框选完成后直接保存；关闭：停留在截图工具条，可手动保存、复制、贴图或 OCR。",
+        |a| a.screenshot_auto_save,
+        |a, on| a.screenshot_auto_save = on,
+    );
+    let save_dir_row = v_flex()
+        .w_full()
+        .gap(px(4.))
+        .child(
+            div()
+                .md3e_type(TypeToken::LabelSmall)
+                .text_color(tokens.on_surface_variant)
+                .child("截图保存目录（留空使用默认图片目录下的 Ocri 文件夹）"),
+        )
+        .child(field(
+            "screenshot-save-dir",
+            &app.screenshot_save_dir_input,
+            tokens,
+            window,
+            cx,
+        ))
+        .into_any_element();
+    let hover_row = render_setting_switch_row(
+        app,
+        tokens,
+        dark,
+        window,
+        cx,
+        "screenshot-hover-window-switch",
+        "鼠标悬停自动框选窗口",
+        "开启：鼠标所在窗口默认高亮，单击截整个窗口，按住拖动则改为自由框选；关闭：仅自由框选。",
+        |a| a.screenshot_hover_window,
+        |a, on| a.screenshot_hover_window = on,
+    );
+    let pin_clipboard_row = render_setting_switch_row(
+        app,
+        tokens,
+        dark,
+        window,
+        cx,
+        "pin-hotkey-clipboard-switch",
+        "贴图快捷键贴出剪贴板图片",
+        "开启：按贴图快捷键直接贴出剪贴板里的图片；关闭：进入框选后直接贴图。",
+        |a| a.pin_hotkey_clipboard,
+        |a, on| a.pin_hotkey_clipboard = on,
+    );
+    let toolbar_save = render_setting_switch_row(
+        app,
+        tokens,
+        dark,
+        window,
+        cx,
+        "screenshot-toolbar-save-switch",
+        "工具条：保存",
+        "停留在截图状态时显示保存按钮（Ctrl+S）。",
+        |a| a.screenshot_toolbar_save,
+        |a, on| a.screenshot_toolbar_save = on,
+    );
+    let toolbar_copy = render_setting_switch_row(
+        app,
+        tokens,
+        dark,
+        window,
+        cx,
+        "screenshot-toolbar-copy-switch",
+        "工具条：复制",
+        "停留在截图状态时显示复制按钮（Ctrl+C）。",
+        |a| a.screenshot_toolbar_copy,
+        |a, on| a.screenshot_toolbar_copy = on,
+    );
+    let toolbar_pin = render_setting_switch_row(
+        app,
+        tokens,
+        dark,
+        window,
+        cx,
+        "screenshot-toolbar-pin-switch",
+        "工具条：贴图",
+        "停留在截图状态时显示贴图按钮。",
+        |a| a.screenshot_toolbar_pin,
+        |a, on| a.screenshot_toolbar_pin = on,
+    );
+    let toolbar_ocr = render_setting_switch_row(
+        app,
+        tokens,
+        dark,
+        window,
+        cx,
+        "screenshot-toolbar-ocr-switch",
+        "工具条：OCR 识别",
+        "停留在截图状态时显示 OCR 识别按钮，识别后自动翻译。",
+        |a| a.screenshot_toolbar_ocr,
+        |a, on| a.screenshot_toolbar_ocr = on,
+    );
+    Card::outlined(tokens, dark)
+        .px(px(14.))
+        .pt(px(4.))
+        .pb(px(10.))
+        .gap(px(6.))
+        .child(
+            div()
+                .md3e_type(TypeToken::TitleSmall)
+                .text_color(tokens.on_surface)
+                .child("截图与贴图"),
+        )
+        .child(auto_save_row)
+        .child(save_dir_row)
+        .child(hover_row)
+        .child(pin_clipboard_row)
+        .child(toolbar_save)
+        .child(toolbar_copy)
+        .child(toolbar_pin)
+        .child(toolbar_ocr)
         .into_any_element()
 }
 
@@ -771,6 +996,7 @@ fn render_general_tab(
     let proxy = render_proxy_card(app, tokens, dark, window, cx);
     let auto_start = render_auto_start_card(app, tokens, dark, window, cx);
     let hotkey = render_hotkey_card(app, tokens, dark, window, cx);
+    let screenshot = render_screenshot_card(app, tokens, dark, window, cx);
     v_flex()
         .w_full()
         .gap(px(10.))
@@ -778,6 +1004,7 @@ fn render_general_tab(
         .child(proxy)
         .child(auto_start)
         .child(hotkey)
+        .child(screenshot)
         .into_any_element()
 }
 
@@ -2001,14 +2228,22 @@ pub(crate) fn render(
                     cx.notify();
                 }
                 HotkeyCapture::Set(spec) => {
+                    let slot = this.hotkey_target;
                     this.recording_hotkey = false;
-                    this.hotkey_text = spec.clone();
+                    match slot {
+                        HotkeySlot::Ocr => this.hotkey_text = spec.clone(),
+                        HotkeySlot::Screenshot => this.screenshot_hotkey_text = spec.clone(),
+                        HotkeySlot::Pin => this.pin_hotkey_text = spec.clone(),
+                    }
                     this.apply_settings_now(cx);
-                    if this
-                        .config
-                        .string("ocr_hotkey", ocri_engine::DEFAULT_HOTKEY)
-                        == spec
-                    {
+                    let (key, default) = match slot {
+                        HotkeySlot::Ocr => ("ocr_hotkey", ocri_engine::DEFAULT_HOTKEY),
+                        HotkeySlot::Screenshot => {
+                            ("screenshot_hotkey", ocri_engine::DEFAULT_SCREENSHOT_HOTKEY)
+                        }
+                        HotkeySlot::Pin => ("pin_hotkey", ocri_engine::DEFAULT_PIN_HOTKEY),
+                    };
+                    if this.config.string(key, default) == spec {
                         this.save_status = format!("快捷键已切换为 {} 并立即生效", spec);
                     }
                     cx.notify();

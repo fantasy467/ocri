@@ -31,6 +31,8 @@ pub const TRANSLATE_CHOICES: &[(&str, &str)] = &[
 ];
 
 pub const DEFAULT_HOTKEY: &str = "Alt+Shift+O";
+pub const DEFAULT_SCREENSHOT_HOTKEY: &str = "Alt+Shift+S";
+pub const DEFAULT_PIN_HOTKEY: &str = "Alt+Shift+P";
 
 fn cfg_str(config: &Config, key: &str, field: &str, default: &str) -> String {
     config
@@ -109,6 +111,16 @@ pub struct SettingsForm {
     pub custom_translate: Vec<CustomTranslateForm>,
     pub custom_ocr: Vec<CustomOcrForm>,
     pub hotkey: String,
+    pub screenshot_hotkey: String,
+    pub pin_hotkey: String,
+    pub screenshot_hover_window: bool,
+    pub screenshot_auto_save: bool,
+    pub screenshot_save_dir: String,
+    pub screenshot_toolbar_save: bool,
+    pub screenshot_toolbar_copy: bool,
+    pub screenshot_toolbar_pin: bool,
+    pub screenshot_toolbar_ocr: bool,
+    pub pin_hotkey_clipboard: bool,
 }
 
 fn json_str(v: &serde_json::Value, key: &str, default: &str) -> String {
@@ -263,6 +275,16 @@ impl SettingsForm {
             custom_translate: load_custom_translate(config),
             custom_ocr: load_custom_ocr(config),
             hotkey: config.string("ocr_hotkey", DEFAULT_HOTKEY),
+            screenshot_hotkey: config.string("screenshot_hotkey", DEFAULT_SCREENSHOT_HOTKEY),
+            pin_hotkey: config.string("pin_hotkey", DEFAULT_PIN_HOTKEY),
+            screenshot_hover_window: config.bool("screenshot_hover_window", true),
+            screenshot_auto_save: config.bool("screenshot_auto_save", true),
+            screenshot_save_dir: config.string("screenshot_save_dir", ""),
+            screenshot_toolbar_save: config.bool("screenshot_toolbar_save", true),
+            screenshot_toolbar_copy: config.bool("screenshot_toolbar_copy", true),
+            screenshot_toolbar_pin: config.bool("screenshot_toolbar_pin", true),
+            screenshot_toolbar_ocr: config.bool("screenshot_toolbar_ocr", true),
+            pin_hotkey_clipboard: config.bool("pin_hotkey_clipboard", true),
         }
     }
 
@@ -489,6 +511,40 @@ impl SettingsForm {
             hotkey
         };
         config.set("ocr_hotkey", json!(hotkey));
+        let screenshot_hotkey = self.screenshot_hotkey.trim();
+        let screenshot_hotkey = if screenshot_hotkey.is_empty() {
+            DEFAULT_SCREENSHOT_HOTKEY
+        } else {
+            screenshot_hotkey
+        };
+        config.set("screenshot_hotkey", json!(screenshot_hotkey));
+        let pin_hotkey = self.pin_hotkey.trim();
+        let pin_hotkey = if pin_hotkey.is_empty() {
+            DEFAULT_PIN_HOTKEY
+        } else {
+            pin_hotkey
+        };
+        config.set("pin_hotkey", json!(pin_hotkey));
+        config.set(
+            "screenshot_hover_window",
+            json!(self.screenshot_hover_window),
+        );
+        config.set("screenshot_auto_save", json!(self.screenshot_auto_save));
+        config.set(
+            "screenshot_save_dir",
+            json!(self.screenshot_save_dir.trim()),
+        );
+        config.set(
+            "screenshot_toolbar_save",
+            json!(self.screenshot_toolbar_save),
+        );
+        config.set(
+            "screenshot_toolbar_copy",
+            json!(self.screenshot_toolbar_copy),
+        );
+        config.set("screenshot_toolbar_pin", json!(self.screenshot_toolbar_pin));
+        config.set("screenshot_toolbar_ocr", json!(self.screenshot_toolbar_ocr));
+        config.set("pin_hotkey_clipboard", json!(self.pin_hotkey_clipboard));
 
         SaveReport {
             proxy_error: self.proxy_enabled && config.proxy_config().is_none(),
@@ -603,6 +659,41 @@ mod tests {
         assert_eq!(config.ocr_services(), vec!["system"]);
         assert_eq!(config.translate_services(), vec!["google"]);
         assert_eq!(config.string("ocr_hotkey", ""), DEFAULT_HOTKEY);
+        form.screenshot_hotkey = "  ".into();
+        form.pin_hotkey = "  ".into();
+        form.apply(&config);
+        assert_eq!(
+            config.string("screenshot_hotkey", ""),
+            DEFAULT_SCREENSHOT_HOTKEY
+        );
+        assert_eq!(config.string("pin_hotkey", ""), DEFAULT_PIN_HOTKEY);
+    }
+
+    #[test]
+    fn screenshot_settings_roundtrip() {
+        let config = temp_config("screenshot");
+        let mut form = SettingsForm::from_config(&config);
+        assert!(form.screenshot_hover_window);
+        assert!(form.screenshot_auto_save);
+        assert!(form.screenshot_toolbar_save);
+        assert!(form.screenshot_toolbar_copy);
+        assert!(form.screenshot_toolbar_pin);
+        assert!(form.screenshot_toolbar_ocr);
+        assert!(form.pin_hotkey_clipboard);
+        form.screenshot_hotkey = "Alt+Shift+X".into();
+        form.pin_hotkey = "Alt+Shift+V".into();
+        form.screenshot_hover_window = false;
+        form.screenshot_auto_save = false;
+        form.screenshot_save_dir = "D:\\Shots".into();
+        form.screenshot_toolbar_save = false;
+        form.screenshot_toolbar_copy = false;
+        form.screenshot_toolbar_pin = true;
+        form.screenshot_toolbar_ocr = false;
+        form.pin_hotkey_clipboard = false;
+        form.apply(&config);
+        let loaded = SettingsForm::from_config(&config);
+        assert_eq!(form, loaded);
+        assert_eq!(loaded.screenshot_save_dir, "D:\\Shots");
     }
     #[test]
     fn deepl_and_chatglm_form_roundtrip() {

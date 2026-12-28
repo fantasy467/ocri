@@ -16,7 +16,7 @@ use crate::components::text_field::TextField;
 use crate::theme;
 use crate::theme::tokens::{ColorTokens, ShapeScale, StateLayer, StyledTypeExt, TypeToken};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{h_flex, v_flex, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::cell::RefCell;

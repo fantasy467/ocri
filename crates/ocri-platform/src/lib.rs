@@ -1,6 +1,8 @@
 //! Windows 平台能力：DPI 感知、全屏选区截图、全局快捷键、窗口唤起、打开外部链接。
 //! 非 Windows 平台提供可编译的 stub，便于 Linux 测试与交叉编译检查。
 
+#[cfg(windows)]
+mod screenshot;
 mod theme_icon;
 pub mod tts;
 
@@ -9,53 +11,221 @@ pub fn init_process() {
     windows_impl::init_dpi();
 }
 
-/// 全屏选区截图：阻塞等待用户拖动选区，松手后返回选区 PNG 字节。
-/// 取消（Esc / 右键）返回 Err("已取消截图")。
-pub fn capture_selection() -> Result<Vec<u8>, String> {
-    #[cfg(windows)]
-    {
-        windows_impl::capture_selection()
-    }
-    #[cfg(not(windows))]
-    {
-        Err("选区截图仅支持 Windows".into())
+/// 截图触发入口类型。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenshotMode {
+    /// 截图完成后直接返回 PNG 交给 OCR（原 OCR 识屏流程）。
+    Ocr,
+    /// 普通截图：按 `auto_save` 自动保存到目录，或停留在截图工具条。
+    Screenshot,
+    /// 框选后直接返回 PNG 用于贴图。
+    Pin,
+}
+
+/// 截图停留状态工具条按钮显隐（关闭按钮始终显示）。
+#[derive(Clone, Debug)]
+pub struct ScreenshotToolbarFlags {
+    pub save: bool,
+    pub copy: bool,
+    pub pin: bool,
+    pub ocr: bool,
+}
+
+impl Default for ScreenshotToolbarFlags {
+    fn default() -> Self {
+        Self {
+            save: true,
+            copy: true,
+            pin: true,
+            ocr: true,
+        }
     }
 }
 
-/// 注册全局快捷键并在后台线程监听。hotkey 形如 "Alt+Shift+O"。
-pub fn start_hotkey_listener<F>(hotkey: &str, callback: F) -> Result<(), String>
+/// 原生工具条配色，由 UI crate 从当前主题 tokens 转换后传入（0xRRGGBB）。
+#[derive(Clone, Debug)]
+pub struct ScreenshotTheme {
+    pub surface: u32,
+    pub on_surface: u32,
+    pub primary: u32,
+    pub on_primary: u32,
+}
+
+impl Default for ScreenshotTheme {
+    fn default() -> Self {
+        Self {
+            surface: 0xFFFFFF,
+            on_surface: 0x1D1B20,
+            primary: 0x3A6FB0,
+            on_primary: 0xFFFFFF,
+        }
+    }
+}
+
+/// 截图选项。
+#[derive(Clone, Debug)]
+pub struct ScreenshotOptions {
+    pub mode: ScreenshotMode,
+    pub hover_window: bool,
+    pub auto_save: bool,
+    pub save_dir: String,
+    pub toolbar: ScreenshotToolbarFlags,
+    pub theme: ScreenshotTheme,
+}
+
+impl Default for ScreenshotOptions {
+    fn default() -> Self {
+        Self {
+            mode: ScreenshotMode::Screenshot,
+            hover_window: true,
+            auto_save: true,
+            save_dir: String::new(),
+            toolbar: ScreenshotToolbarFlags::default(),
+            theme: ScreenshotTheme::default(),
+        }
+    }
+}
+
+/// 截图流程最终结果。
+#[derive(Clone, Debug)]
+pub enum ScreenshotOutcome {
+    Cancelled,
+    Saved { path: String },
+    Ocr { png: Vec<u8> },
+    Pin { png: Vec<u8>, x: i32, y: i32 },
+    Copied,
+}
+
+/// 默认截图保存目录：图片/Ocri，无法获取图片目录时退到配置目录或临时目录。
+pub fn default_screenshot_dir() -> String {
+    let dir = dirs::picture_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Ocri");
+    dir.to_string_lossy().to_string()
+}
+
+/// 全屏选区截图（支持悬停窗口预选、单击窗口/拖动框选、自动保存或停留工具条）。
+pub fn capture_screenshot(options: ScreenshotOptions) -> Result<ScreenshotOutcome, String> {
+    #[cfg(windows)]
+    {
+        screenshot::capture_screenshot(options)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = options;
+        Err("截图仅支持 Windows".into())
+    }
+}
+
+/// 兼容旧接口：仅返回 OCR 选区 PNG，取消时返回 `已取消截图`。
+pub fn capture_selection() -> Result<Vec<u8>, String> {
+    match capture_screenshot(ScreenshotOptions {
+        mode: ScreenshotMode::Ocr,
+        hover_window: false,
+        auto_save: false,
+        ..Default::default()
+    })? {
+        ScreenshotOutcome::Ocr { png } => Ok(png),
+        ScreenshotOutcome::Cancelled => Err("已取消截图".into()),
+        _ => Err("截图结果异常".into()),
+    }
+}
+
+/// 把 PNG 字节贴到屏幕上；`x/y` 为初始屏幕坐标，None 时居中显示在主屏工作区。
+pub fn create_pin_from_png(png: Vec<u8>, x: Option<i32>, y: Option<i32>) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        screenshot::create_pin_from_png(png, x, y)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (png, x, y);
+        Err("贴图仅支持 Windows".into())
+    }
+}
+
+/// 把剪贴板里的图片贴到屏幕上。
+pub fn create_pin_from_clipboard() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        screenshot::create_pin_from_clipboard()
+    }
+    #[cfg(not(windows))]
+    {
+        Err("贴图仅支持 Windows".into())
+    }
+}
+
+/// 设置贴图右键「识别文字」的事件接收端（发送 PNG 字节给 UI 启动 OCR）。
+pub fn set_pin_ocr_sender(tx: std::sync::mpsc::Sender<Vec<u8>>) {
+    #[cfg(windows)]
+    screenshot::set_pin_ocr_sender(tx);
+    #[cfg(not(windows))]
+    let _ = tx;
+}
+
+/// 注册三个全局快捷键（OCR 识屏 / 截图 / 贴图），分别触发独立回调。
+pub fn start_hotkey_listeners<F1, F2, F3>(
+    ocr_hotkey: &str,
+    on_ocr: F1,
+    screenshot_hotkey: &str,
+    on_screenshot: F2,
+    pin_hotkey: &str,
+    on_pin: F3,
+) -> Result<(), String>
 where
-    F: Fn() + Send + 'static,
+    F1: Fn() + Send + 'static,
+    F2: Fn() + Send + 'static,
+    F3: Fn() + Send + 'static,
 {
     #[cfg(windows)]
     {
-        windows_impl::start_hotkey_listener(hotkey, callback)
+        windows_impl::start_hotkey_listeners(
+            ocr_hotkey,
+            on_ocr,
+            screenshot_hotkey,
+            on_screenshot,
+            pin_hotkey,
+            on_pin,
+        )
     }
     #[cfg(not(windows))]
     {
-        let _ = (hotkey, callback);
+        let _ = (
+            ocr_hotkey,
+            on_ocr,
+            screenshot_hotkey,
+            on_screenshot,
+            pin_hotkey,
+            on_pin,
+        );
         Err("全局快捷键仅支持 Windows".into())
     }
 }
 
-/// 运行中更新全局快捷键；新快捷键注册失败时恢复旧快捷键并返回错误，无需重启应用。
-pub fn update_hotkey(spec: &str) -> Result<(), String> {
+/// 运行中更新三个全局快捷键；任意一个注册失败会整体回滚并返回错误。
+pub fn update_hotkeys(
+    ocr_hotkey: &str,
+    screenshot_hotkey: &str,
+    pin_hotkey: &str,
+) -> Result<(), String> {
     #[cfg(windows)]
     {
-        windows_impl::update_hotkey(spec)
+        windows_impl::update_hotkeys(ocr_hotkey, screenshot_hotkey, pin_hotkey)
     }
     #[cfg(not(windows))]
     {
-        let _ = spec;
+        let _ = (ocr_hotkey, screenshot_hotkey, pin_hotkey);
         Err("全局快捷键仅支持 Windows".into())
     }
 }
 
-/// 录制快捷键期间临时注销全局热键，避免按键被全局热键先截获；取消录制时用 `resume_hotkey` 恢复。
-pub fn suspend_hotkey() -> Result<(), String> {
+/// 录制快捷键期间临时注销全部全局热键。
+pub fn suspend_hotkeys() -> Result<(), String> {
     #[cfg(windows)]
     {
-        windows_impl::suspend_hotkey()
+        windows_impl::suspend_hotkeys()
     }
     #[cfg(not(windows))]
     {
@@ -63,11 +233,11 @@ pub fn suspend_hotkey() -> Result<(), String> {
     }
 }
 
-/// 恢复录制前暂存的全局快捷键。
-pub fn resume_hotkey() -> Result<(), String> {
+/// 恢复录制前暂存的全部全局快捷键。
+pub fn resume_hotkeys() -> Result<(), String> {
     #[cfg(windows)]
     {
-        windows_impl::resume_hotkey()
+        windows_impl::resume_hotkeys()
     }
     #[cfg(not(windows))]
     {
@@ -168,24 +338,17 @@ pub fn set_auto_start(enabled: bool) -> Result<(), String> {
 
 #[cfg(windows)]
 mod windows_impl {
-    use std::ffi::c_void;
     use std::mem::{size_of, zeroed};
     use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::sync::{Mutex, OnceLock};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-    use windows_sys::Win32::Graphics::Gdi::{
-        BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen, DeleteDC,
-        DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetDIBits, GetStockObject,
-        InvalidateRect, PtInRect, ReleaseDC, SelectObject, SetBkColor, SetBkMode, SetTextColor,
-        UpdateWindow, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DT_LEFT, DT_SINGLELINE,
-        DT_VCENTER, OPAQUE, PAINTSTRUCT, PS_SOLID, SRCCOPY,
-    };
+    use windows_sys::Win32::Graphics::Gdi::PtInRect;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        RegisterHotKey, SetCapture, SetFocus, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-        MOD_SHIFT, MOD_WIN,
+        RegisterHotKey, SetFocus, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+        MOD_WIN,
     };
     use windows_sys::Win32::UI::Shell::{
         Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
@@ -194,19 +357,16 @@ mod windows_impl {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, BringWindowToTop, CallNextHookEx, CreateIconFromResourceEx, CreatePopupMenu,
         CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
-        FindWindowW, GetClientRect, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW,
-        GetWindowRect, IsWindowVisible, LoadCursorW, LoadIconW, PeekMessageW, PostMessageW,
-        PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow,
-        SetLayeredWindowAttributes, SetProcessDPIAware, SetWindowLongPtrW, SetWindowPos,
+        FindWindowW, GetCursorPos, GetMessageW, GetWindowLongPtrW, GetWindowRect, IsWindowVisible,
+        LoadCursorW, LoadIconW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
+        SendMessageW, SetForegroundWindow, SetProcessDPIAware, SetWindowLongPtrW, SetWindowPos,
         SetWindowsHookExW, ShowWindow, TrackPopupMenu, TranslateMessage, UnhookWindowsHookEx,
-        CS_HREDRAW, CS_VREDRAW, GWLP_HWNDPARENT, GWL_EXSTYLE, HICON, HWND_TOP, ICON_BIG,
-        ICON_SMALL, IDC_CROSS, IDI_APPLICATION, LWA_ALPHA, MF_STRING, MSG, MSLLHOOKSTRUCT,
-        PM_REMOVE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
-        SW_SHOW, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-        WH_MOUSE_LL, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-        WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
-        WM_SETICON, WM_XBUTTONDOWN, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST, WS_POPUP,
+        GWLP_HWNDPARENT, GWL_EXSTYLE, HICON, ICON_BIG, ICON_SMALL, IDC_CROSS, IDI_APPLICATION,
+        MF_STRING, MSG, MSLLHOOKSTRUCT, PM_REMOVE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+        TPM_RETURNCMD, TPM_RIGHTBUTTON, WH_MOUSE_LL, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK,
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETICON,
+        WM_XBUTTONDOWN, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_POPUP,
     };
 
     fn wide(s: &str) -> Vec<u16> {
@@ -817,9 +977,38 @@ mod windows_impl {
         (mods, vk)
     }
 
+    const HOTKEY_SLOTS: usize = 3;
+    const HOTKEY_IDS: [i32; HOTKEY_SLOTS] = [1, 2, 3];
+
+    #[derive(Clone)]
+    struct HotkeySlotState {
+        spec: String,
+        current: Option<(u32, u32)>,
+        registered: bool,
+    }
+
+    impl HotkeySlotState {
+        fn new(spec: &str) -> Self {
+            Self {
+                spec: spec.to_string(),
+                current: parse_optional_hotkey(spec),
+                registered: false,
+            }
+        }
+    }
+
+    fn parse_optional_hotkey(spec: &str) -> Option<(u32, u32)> {
+        let trimmed = spec.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let (mods, vk) = parse_hotkey(trimmed);
+        (vk != 0).then_some((mods, vk))
+    }
+
     enum HotkeyCmd {
         Set {
-            spec: String,
+            specs: [String; HOTKEY_SLOTS],
             ack: std::sync::mpsc::SyncSender<Result<(), String>>,
         },
         Suspend {
@@ -851,34 +1040,66 @@ mod windows_impl {
             .map_err(|_| "快捷键操作超时".to_string())?
     }
 
-    pub fn start_hotkey_listener<F>(hotkey: &str, callback: F) -> Result<(), String>
+    pub fn start_hotkey_listeners<F1, F2, F3>(
+        ocr_hotkey: &str,
+        on_ocr: F1,
+        screenshot_hotkey: &str,
+        on_screenshot: F2,
+        pin_hotkey: &str,
+        on_pin: F3,
+    ) -> Result<(), String>
     where
-        F: Fn() + Send + 'static,
+        F1: Fn() + Send + 'static,
+        F2: Fn() + Send + 'static,
+        F3: Fn() + Send + 'static,
     {
+        let callbacks: [Box<dyn Fn() + Send>; HOTKEY_SLOTS] =
+            [Box::new(on_ocr), Box::new(on_screenshot), Box::new(on_pin)];
+        let initial = [
+            ocr_hotkey.to_string(),
+            screenshot_hotkey.to_string(),
+            pin_hotkey.to_string(),
+        ];
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<HotkeyCmd>();
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
-        let initial = hotkey.to_string();
         std::thread::Builder::new()
             .name("ocri-hotkey".into())
             .stack_size(512 * 1024)
             .spawn(move || unsafe {
-                let mut current = parse_hotkey(&initial);
-                let mut registered = RegisterHotKey(null_mut(), 1, current.0, current.1) != 0;
-                let mut suspended = false;
-                let first = if registered {
+                let mut slots: [HotkeySlotState; HOTKEY_SLOTS] = [
+                    HotkeySlotState::new(&initial[0]),
+                    HotkeySlotState::new(&initial[1]),
+                    HotkeySlotState::new(&initial[2]),
+                ];
+                let mut errors: Vec<String> = Vec::new();
+                for i in 0..HOTKEY_SLOTS {
+                    if let Some(key) = slots[i].current {
+                        if RegisterHotKey(null_mut(), HOTKEY_IDS[i], key.0, key.1) != 0 {
+                            slots[i].registered = true;
+                        } else {
+                            errors.push(format!(
+                                "全局快捷键 {} 注册失败（可能被其他程序占用）",
+                                slots[i].spec
+                            ));
+                        }
+                    }
+                }
+                let first = if errors.is_empty() {
                     Ok(())
                 } else {
-                    Err(format!(
-                        "全局快捷键 {} 注册失败（可能被其他程序占用）",
-                        initial
-                    ))
+                    Err(errors.join("；"))
                 };
                 let _ = ready_tx.send(first);
                 let mut msg: MSG = zeroed();
                 loop {
                     while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                         if msg.message == WM_HOTKEY {
-                            callback();
+                            match msg.wParam as i32 {
+                                1 => callbacks[0](),
+                                2 => callbacks[1](),
+                                3 => callbacks[2](),
+                                _ => {}
+                            }
                         } else {
                             let _ = TranslateMessage(&msg);
                             DispatchMessageW(&msg);
@@ -887,59 +1108,98 @@ mod windows_impl {
                     loop {
                         match cmd_rx.try_recv() {
                             Ok(HotkeyCmd::Suspend { ack }) => {
-                                if registered {
-                                    let _ = UnregisterHotKey(null_mut(), 1);
-                                    registered = false;
+                                for i in 0..HOTKEY_SLOTS {
+                                    if slots[i].registered {
+                                        let _ = UnregisterHotKey(null_mut(), HOTKEY_IDS[i]);
+                                        slots[i].registered = false;
+                                    }
                                 }
-                                suspended = true;
                                 let _ = ack.send(Ok(()));
                             }
                             Ok(HotkeyCmd::Resume { ack }) => {
-                                if suspended {
-                                    suspended = false;
-                                    if RegisterHotKey(null_mut(), 1, current.0, current.1) != 0 {
-                                        registered = true;
-                                        let _ = ack.send(Ok(()));
-                                    } else {
-                                        let _ = ack.send(Err(
-                                            "恢复原快捷键失败（可能已被其他程序占用）".into(),
-                                        ));
+                                let mut errors: Vec<String> = Vec::new();
+                                for i in 0..HOTKEY_SLOTS {
+                                    if slots[i].registered {
+                                        continue;
                                     }
-                                } else {
-                                    let _ = ack.send(Ok(()));
+                                    if let Some(key) = slots[i].current {
+                                        if RegisterHotKey(null_mut(), HOTKEY_IDS[i], key.0, key.1)
+                                            != 0
+                                        {
+                                            slots[i].registered = true;
+                                        } else {
+                                            errors.push(format!(
+                                                "恢复快捷键 {} 失败（可能已被其他程序占用）",
+                                                slots[i].spec
+                                            ));
+                                        }
+                                    }
                                 }
+                                let _ = if errors.is_empty() {
+                                    ack.send(Ok(()))
+                                } else {
+                                    ack.send(Err(errors.join("；")))
+                                };
                             }
-                            Ok(HotkeyCmd::Set { spec, ack }) => {
-                                let (nm, nv) = parse_hotkey(&spec);
-                                if !suspended && registered && nm == current.0 && nv == current.1 {
+                            Ok(HotkeyCmd::Set { specs, ack }) => {
+                                let unchanged = (0..HOTKEY_SLOTS)
+                                    .all(|i| parse_optional_hotkey(&specs[i]) == slots[i].current);
+                                if unchanged {
                                     let _ = ack.send(Ok(()));
                                     continue;
                                 }
-                                let old_key = current;
-                                let was_suspended = suspended;
-                                let old_registered = registered;
-                                if registered {
-                                    let _ = UnregisterHotKey(null_mut(), 1);
-                                    registered = false;
+                                // 先全部注销，再逐个注册新快捷键；任一失败则回滚旧配置。
+                                for i in 0..HOTKEY_SLOTS {
+                                    if slots[i].registered {
+                                        let _ = UnregisterHotKey(null_mut(), HOTKEY_IDS[i]);
+                                        slots[i].registered = false;
+                                    }
                                 }
-                                suspended = false;
-                                if RegisterHotKey(null_mut(), 1, nm, nv) != 0 {
-                                    registered = true;
-                                    current = (nm, nv);
-                                    let _ = ack.send(Ok(()));
-                                } else {
-                                    // 新快捷键被占用时恢复旧快捷键（包括录制期间被暂停的旧热键）。
-                                    if (old_registered || was_suspended)
-                                        && RegisterHotKey(null_mut(), 1, old_key.0, old_key.1) != 0
-                                    {
-                                        registered = true;
-                                        current = old_key;
+                                let mut new_registered = [false; HOTKEY_SLOTS];
+                                let mut failed: Option<(usize, String)> = None;
+                                for i in 0..HOTKEY_SLOTS {
+                                    if let Some(key) = parse_optional_hotkey(&specs[i]) {
+                                        if RegisterHotKey(null_mut(), HOTKEY_IDS[i], key.0, key.1)
+                                            != 0
+                                        {
+                                            new_registered[i] = true;
+                                        } else {
+                                            failed = Some((i, specs[i].clone()));
+                                            break;
+                                        }
+                                    }
+                                }
+                                if let Some((_, failed_spec)) = failed {
+                                    for i in 0..HOTKEY_SLOTS {
+                                        if new_registered[i] {
+                                            let _ = UnregisterHotKey(null_mut(), HOTKEY_IDS[i]);
+                                        }
+                                    }
+                                    for i in 0..HOTKEY_SLOTS {
+                                        if let Some(key) = slots[i].current {
+                                            if RegisterHotKey(
+                                                null_mut(),
+                                                HOTKEY_IDS[i],
+                                                key.0,
+                                                key.1,
+                                            ) != 0
+                                            {
+                                                slots[i].registered = true;
+                                            }
+                                        }
                                     }
                                     let _ = ack.send(Err(format!(
                                         "全局快捷键 {} 注册失败（可能被其他程序占用）",
-                                        spec
+                                        failed_spec
                                     )));
+                                    continue;
                                 }
+                                for i in 0..HOTKEY_SLOTS {
+                                    slots[i].spec = specs[i].clone();
+                                    slots[i].current = parse_optional_hotkey(&specs[i]);
+                                    slots[i].registered = new_registered[i];
+                                }
+                                let _ = ack.send(Ok(()));
                             }
                             Err(std::sync::mpsc::TryRecvError::Empty) => break,
                             Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
@@ -957,286 +1217,25 @@ mod windows_impl {
             .unwrap_or_else(|_| Err("快捷键监听线程启动超时".into()))
     }
 
-    pub fn update_hotkey(spec: &str) -> Result<(), String> {
-        let spec = spec.to_string();
-        send_hotkey_cmd(move |ack| HotkeyCmd::Set { spec, ack })
+    pub fn update_hotkeys(
+        ocr_hotkey: &str,
+        screenshot_hotkey: &str,
+        pin_hotkey: &str,
+    ) -> Result<(), String> {
+        let specs = [
+            ocr_hotkey.to_string(),
+            screenshot_hotkey.to_string(),
+            pin_hotkey.to_string(),
+        ];
+        send_hotkey_cmd(move |ack| HotkeyCmd::Set { specs, ack })
     }
 
-    pub fn suspend_hotkey() -> Result<(), String> {
+    pub fn suspend_hotkeys() -> Result<(), String> {
         send_hotkey_cmd(|ack| HotkeyCmd::Suspend { ack })
     }
 
-    pub fn resume_hotkey() -> Result<(), String> {
+    pub fn resume_hotkeys() -> Result<(), String> {
         send_hotkey_cmd(|ack| HotkeyCmd::Resume { ack })
-    }
-
-    // ---------------- 全屏选区截图 ----------------
-    #[derive(Default)]
-    struct SelectState {
-        origin_x: i32,
-        origin_y: i32,
-        start: Option<(i32, i32)>,
-        current: (i32, i32),
-        done_ok: bool,
-    }
-
-    fn state() -> &'static Mutex<SelectState> {
-        static ST: OnceLock<Mutex<SelectState>> = OnceLock::new();
-        ST.get_or_init(|| Mutex::new(SelectState::default()))
-    }
-
-    unsafe extern "system" fn overlay_proc(
-        hwnd: HWND,
-        msg: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> LRESULT {
-        match msg {
-            WM_LBUTTONDOWN => {
-                let x = (lparam & 0xffff) as i16 as i32;
-                let y = ((lparam >> 16) & 0xffff) as i16 as i32;
-                if let Ok(mut st) = state().lock() {
-                    st.start = Some((x, y));
-                    st.current = (x, y);
-                }
-                SetCapture(hwnd);
-                0
-            }
-            WM_MOUSEMOVE => {
-                if let Ok(mut st) = state().lock() {
-                    if st.start.is_some() {
-                        st.current = (
-                            (lparam & 0xffff) as i16 as i32,
-                            ((lparam >> 16) & 0xffff) as i16 as i32,
-                        );
-                    }
-                }
-                let _ = InvalidateRect(hwnd, null(), 0);
-                0
-            }
-            WM_LBUTTONUP => {
-                let x = (lparam & 0xffff) as i16 as i32;
-                let y = ((lparam >> 16) & 0xffff) as i16 as i32;
-                if let Ok(mut st) = state().lock() {
-                    if st.start.is_some() {
-                        st.current = (x, y);
-                        st.done_ok = true;
-                    }
-                }
-                let _ = SetCapture(null_mut());
-                let _ = DestroyWindow(hwnd);
-                0
-            }
-            WM_RBUTTONUP | WM_KEYDOWN => {
-                if msg == WM_RBUTTONUP || wparam == 0x1B {
-                    if let Ok(mut st) = state().lock() {
-                        st.done_ok = false;
-                    }
-                    let _ = DestroyWindow(hwnd);
-                    return 0;
-                }
-                DefWindowProcW(hwnd, msg, wparam, lparam)
-            }
-            WM_PAINT => {
-                let mut ps: PAINTSTRUCT = zeroed();
-                let hdc = BeginPaint(hwnd, &mut ps);
-                // 每帧先用黑色重铺整窗，保证选区往回拖缩小时旧边框不会残留（只缩小不放大）。
-                let mut full: RECT = zeroed();
-                let _ = GetClientRect(hwnd, &mut full);
-                let black = GetStockObject(4); // BLACK_BRUSH
-                let _ = FillRect(hdc, &full, black as _);
-                let old_font = SelectObject(hdc, GetStockObject(17)); // DEFAULT_GUI_FONT
-                if let Ok(st) = state().lock() {
-                    if let Some((sx, sy)) = st.start {
-                        let l = sx.min(st.current.0);
-                        let t = sy.min(st.current.1);
-                        let r = sx.max(st.current.0);
-                        let b = sy.max(st.current.1);
-                        let pen = CreatePen(PS_SOLID, 2, 0x00E7_8F4A); // #4A8FE7 -> COLORREF
-                        let old_pen = SelectObject(hdc, pen);
-                        let old_brush = SelectObject(hdc, GetStockObject(5)); // NULL_BRUSH
-                        let _ = windows_sys::Win32::Graphics::Gdi::Rectangle(hdc, l, t, r, b);
-                        SelectObject(hdc, old_brush);
-                        SelectObject(hdc, old_pen);
-                        let _ = DeleteObject(pen);
-                        if r - l > 30 && b - t > 16 {
-                            let label = format!("{} x {}", r - l, b - t);
-                            let wlabel = wide(&label);
-                            let mut rc = RECT {
-                                left: l + 2,
-                                top: if t >= 26 { t - 24 } else { t + 4 },
-                                right: r.max(l + 100),
-                                bottom: if t >= 26 { t - 4 } else { t + 24 },
-                            };
-                            SetBkMode(hdc, OPAQUE as i32);
-                            SetBkColor(hdc, 0x000000);
-                            SetTextColor(hdc, 0x00FF_FFFF);
-                            DrawTextW(
-                                hdc,
-                                wlabel.as_ptr(),
-                                -1,
-                                &mut rc,
-                                DT_LEFT | DT_SINGLELINE | DT_VCENTER,
-                            );
-                        }
-                    }
-                }
-                SelectObject(hdc, old_font);
-                let _ = EndPaint(hwnd, &ps);
-                0
-            }
-            WM_DESTROY => {
-                PostQuitMessage(0);
-                0
-            }
-            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
-        }
-    }
-
-    fn capture_screen(x: i32, y: i32, w: i32, h: i32) -> Result<Vec<u8>, String> {
-        unsafe {
-            let screen_dc = GetDC(null_mut());
-            if screen_dc.is_null() {
-                return Err("获取屏幕 DC 失败".into());
-            }
-            let mem_dc = CreateCompatibleDC(screen_dc);
-            let bmp = CreateCompatibleBitmap(screen_dc, w, h);
-            let old = SelectObject(mem_dc, bmp);
-            let ok = BitBlt(mem_dc, 0, 0, w, h, screen_dc, x, y, SRCCOPY);
-            let mut bmi: BITMAPINFO = zeroed();
-            bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-            bmi.bmiHeader.biWidth = w;
-            bmi.bmiHeader.biHeight = -h;
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = BI_RGB;
-            let mut buf = vec![0u8; (w * h * 4) as usize];
-            let lines = GetDIBits(
-                mem_dc,
-                bmp,
-                0,
-                h as u32,
-                buf.as_mut_ptr() as *mut c_void,
-                &mut bmi,
-                DIB_RGB_COLORS,
-            );
-            SelectObject(mem_dc, old);
-            let _ = DeleteObject(bmp);
-            let _ = DeleteDC(mem_dc);
-            ReleaseDC(null_mut(), screen_dc);
-            if ok == 0 || lines == 0 {
-                return Err("屏幕截图失败".into());
-            }
-            // BGRA -> RGBA
-            let mut rgba = vec![0u8; buf.len()];
-            for (i, chunk) in buf.chunks_exact(4).enumerate() {
-                rgba[i * 4] = chunk[2];
-                rgba[i * 4 + 1] = chunk[1];
-                rgba[i * 4 + 2] = chunk[0];
-                rgba[i * 4 + 3] = 255;
-            }
-            Ok(rgba)
-        }
-    }
-
-    fn encode_png(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
-        let mut out = Vec::new();
-        {
-            let mut enc = png::Encoder::new(&mut out, w, h);
-            enc.set_color(png::ColorType::Rgba);
-            enc.set_depth(png::BitDepth::Eight);
-            let mut writer = enc.write_header().map_err(|e| e.to_string())?;
-            writer.write_image_data(rgba).map_err(|e| e.to_string())?;
-        }
-        Ok(out)
-    }
-
-    pub fn capture_selection() -> Result<Vec<u8>, String> {
-        unsafe {
-            let vx = GetSystemMetrics(76); // SM_XVIRTUALSCREEN
-            let vy = GetSystemMetrics(77); // SM_YVIRTUALSCREEN
-            let vw = GetSystemMetrics(78); // SM_CXVIRTUALSCREEN
-            let vh = GetSystemMetrics(79); // SM_CYVIRTUALSCREEN
-            if vw <= 0 || vh <= 0 {
-                return Err("无法获取屏幕尺寸".into());
-            }
-            let shot = capture_screen(vx, vy, vw, vh)?;
-            if let Ok(mut st) = state().lock() {
-                *st = SelectState {
-                    origin_x: vx,
-                    origin_y: vy,
-                    start: None,
-                    current: (0, 0),
-                    done_ok: false,
-                };
-            }
-            let hinstance = GetModuleHandleW(null());
-            let cls_name = wide("OcriSelectionOverlay");
-            let wc = WNDCLASSW {
-                style: CS_HREDRAW | CS_VREDRAW,
-                lpfnWndProc: Some(overlay_proc),
-                cbClsExtra: 0,
-                cbWndExtra: 0,
-                hInstance: hinstance,
-                hIcon: null_mut(),
-                hCursor: LoadCursorW(null_mut(), IDC_CROSS),
-                hbrBackground: null_mut(),
-                lpszMenuName: null(),
-                lpszClassName: cls_name.as_ptr(),
-            };
-            let _ = RegisterClassW(&wc);
-            let title = wide("Ocri 选区");
-            let hwnd = CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
-                cls_name.as_ptr(),
-                title.as_ptr(),
-                WS_POPUP,
-                vx,
-                vy,
-                vw,
-                vh,
-                null_mut(),
-                null_mut(),
-                hinstance,
-                null_mut(),
-            );
-            if hwnd.is_null() {
-                return Err("创建选区窗口失败".into());
-            }
-            SetLayeredWindowAttributes(hwnd, 0, 110, LWA_ALPHA);
-            ShowWindow(hwnd, SW_SHOW);
-            let _ = HWND_TOP;
-            UpdateWindow(hwnd);
-            SetForegroundWindow(hwnd);
-            SetFocus(hwnd);
-            let mut msg: MSG = zeroed();
-            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-            let st = state().lock().map_err(|_| "状态锁失败".to_string())?;
-            if !st.done_ok {
-                return Err("已取消截图".into());
-            }
-            let (sx, sy) = st.start.ok_or_else(|| "未开始选区".to_string())?;
-            let l = sx.min(st.current.0).max(0).min(vw - 1);
-            let t = sy.min(st.current.1).max(0).min(vh - 1);
-            let r = sx.max(st.current.0).max(0).min(vw);
-            let b = sy.max(st.current.1).max(0).min(vh);
-            let (cw, ch) = (r - l, b - t);
-            if cw < 4 || ch < 4 {
-                return Err("选区太小".into());
-            }
-            // 选区坐标是虚拟屏幕坐标；截图整张虚拟屏幕，以 (l,t) 为裁剪起点。
-            let mut crop = vec![0u8; (cw * ch * 4) as usize];
-            for row in 0..ch {
-                let src = (((t + row) * vw + l) * 4) as usize;
-                let dst = (row * cw * 4) as usize;
-                crop[dst..dst + (cw * 4) as usize]
-                    .copy_from_slice(&shot[src..src + (cw * 4) as usize]);
-            }
-            encode_png(&crop, cw as u32, ch as u32)
-        }
     }
 }
 
