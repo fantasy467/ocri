@@ -1,5 +1,7 @@
 # Ocri
 
+简体中文 | [English](./README_EN.md)
+
 **Ocri — 截图 OCR 与翻译。** 纯原生 Rust + GPUI 桌面应用，不依赖 Tauri、React 或 WebView2，安装包轻量、启动快。
 
 ## 下载
