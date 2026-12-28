@@ -497,7 +497,6 @@ enum CaptureOrigin {
 enum UiEvent {
     Capture {
         origin: CaptureOrigin,
-        restore_main: bool,
         result: Result<ocri_platform::ScreenshotOutcome, String>,
     },
 }
@@ -863,27 +862,15 @@ fn spawn_capture_worker(
     config: Config,
 ) {
     std::thread::spawn(move || {
-        let result = (|| {
-            let restore_main = if origin == CaptureOrigin::Ocr {
-                ocri_platform::minimize_main_window();
-                std::thread::sleep(Duration::from_millis(180));
-                false
-            } else {
-                let visible = ocri_platform::main_window_is_visible();
-                if visible {
-                    ocri_platform::minimize_main_window();
-                    std::thread::sleep(Duration::from_millis(180));
-                }
-                visible
-            };
-            let options = build_screenshot_options(&config, mode);
-            let res = ocri_platform::capture_screenshot(options);
-            (restore_main, res)
-        })();
-        let (restore_main, res) = result;
+        let visible = ocri_platform::main_window_is_visible();
+        ocri_platform::minimize_main_window();
+        if visible {
+            std::thread::sleep(Duration::from_millis(180));
+        }
+        let options = build_screenshot_options(&config, mode);
+        let res = ocri_platform::capture_screenshot(options);
         let _ = tx.send(UiEvent::Capture {
             origin,
-            restore_main,
             result: res,
         });
     });
@@ -1369,11 +1356,9 @@ impl TranslateApp {
             ocri_engine::rapidocr_idle_tick();
             while let Ok(event) = rx.try_recv() {
                 let _ = this.update(cx, |app, cx| match event {
-                    UiEvent::Capture {
-                        origin,
-                        restore_main,
-                        result,
-                    } => app.on_screenshot_event(origin, restore_main, result, cx),
+                    UiEvent::Capture { origin, result } => {
+                        app.on_screenshot_event(origin, result, cx)
+                    }
                 });
             }
         })
@@ -1581,18 +1566,9 @@ impl TranslateApp {
         .detach();
     }
 
-    fn restore_main_if_needed(&mut self, restore_main: bool, cx: &mut Context<Self>) {
-        if restore_main {
-            // 截图/贴图完成后只恢复原先可见的主窗，不激活、不抢占焦点、不弹窗。
-            ocri_platform::restore_main_window_no_activate();
-        }
-        cx.notify();
-    }
-
     fn on_screenshot_event(
         &mut self,
         origin: CaptureOrigin,
-        restore_main: bool,
         result: Result<ocri_platform::ScreenshotOutcome, String>,
         cx: &mut Context<Self>,
     ) {
@@ -1603,7 +1579,8 @@ impl TranslateApp {
             Ok(ocri_platform::ScreenshotOutcome::Saved { path }) => {
                 log::info!("截图已保存：{}", path);
                 self.status_line = format!("截图已保存：{path}");
-                self.restore_main_if_needed(restore_main, cx);
+                // 截图后保持静默：不弹出、不激活、不恢复主窗口。
+                cx.notify();
             }
             Ok(ocri_platform::ScreenshotOutcome::Pin { png, x, y }) => {
                 match ocri_platform::create_pin_from_png(png, Some(x), Some(y)) {
@@ -1615,7 +1592,7 @@ impl TranslateApp {
                         self.status_line = format!("贴图失败：{e}");
                     }
                 }
-                self.restore_main_if_needed(restore_main, cx);
+                cx.notify();
             }
             Ok(ocri_platform::ScreenshotOutcome::Cancelled) => {
                 if origin == CaptureOrigin::Ocr {
@@ -1623,11 +1600,10 @@ impl TranslateApp {
                     self.status_line = "已取消截图".into();
                     self.focus_input_next_render = !self.show_settings;
                     self.present_main_window(cx);
-                    cx.notify();
                 } else {
                     self.status_line = "已取消截图".into();
-                    self.restore_main_if_needed(restore_main, cx);
                 }
+                cx.notify();
             }
             Err(e) => {
                 log::warn!("截图失败：{}", e);
@@ -1636,11 +1612,10 @@ impl TranslateApp {
                     self.status_line = format!("截图失败：{}", e);
                     self.focus_input_next_render = !self.show_settings;
                     self.present_main_window(cx);
-                    cx.notify();
                 } else {
                     self.status_line = format!("截图失败：{}", e);
-                    self.restore_main_if_needed(restore_main, cx);
                 }
+                cx.notify();
             }
         }
     }

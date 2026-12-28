@@ -27,24 +27,28 @@ use windows_sys::Win32::Graphics::Gdi::{
     DT_SINGLELINE, DT_VCENTER, HALFTONE, MONITORINFO, MONITOR_DEFAULTTONEAREST, NULL_BRUSH,
     PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
-use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::Com::{
+    CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus};
 use windows_sys::Win32::UI::Shell::{
-    SHBrowseForFolderW, SHGetPathFromIDListW, BIF_EDITBOX, BIF_RETURNONLYFSDIRS, BROWSEINFOW,
+    SHBrowseForFolderW, SHGetPathFromIDListW, BIF_EDITBOX, BIF_NEWDIALOGSTYLE,
+    BIF_RETURNONLYFSDIRS, BROWSEINFOW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClassNameW, GetCursorPos,
-    GetDesktopWindow, GetMessageW, GetShellWindow, GetSystemMetrics, GetTopWindow, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    LoadCursorW, PostQuitMessage, RegisterClassW, SetCursor, SetForegroundWindow,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetAncestor, GetClassNameW,
+    GetCursorPos, GetDesktopWindow, GetMessageW, GetShellWindow, GetSystemMetrics, GetTopWindow,
+    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, LoadCursorW, PostQuitMessage, RegisterClassW, SetCursor, SetForegroundWindow,
     SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
-    CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, GWL_EXSTYLE, GW_HWNDNEXT, HWND_TOPMOST,
-    IDC_ARROW, IDC_CROSS, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    SW_SHOW, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WindowFromPoint, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GA_ROOT, GWLP_USERDATA, GWL_EXSTYLE,
+    GW_HWNDNEXT, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOW, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
+    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_POPUP,
 };
 
 use crate::{ScreenshotMode, ScreenshotOptions, ScreenshotOutcome};
@@ -164,36 +168,54 @@ fn save_png_to_dir(dir: &str, png: &[u8]) -> Result<String, String> {
     Err("保存截图失败：同名文件过多".into())
 }
 
-/// 原生「选择文件夹」对话框；取消或失败返回 Err。
-pub fn pick_folder_dialog(_initial_dir: &str) -> Result<String, String> {
-    unsafe {
-        let title = wide("选择截图保存目录");
-        let mut display = vec![0u16; 520];
-        let bi = BROWSEINFOW {
-            hwndOwner: null_mut(),
-            pidlRoot: null_mut(),
-            pszDisplayName: display.as_mut_ptr(),
-            lpszTitle: title.as_ptr(),
-            ulFlags: BIF_RETURNONLYFSDIRS | BIF_EDITBOX,
-            lpfn: None,
-            lParam: 0,
-            iImage: 0,
-        };
-        let pidl = SHBrowseForFolderW(&bi);
-        if pidl.is_null() {
-            return Err("已取消选择目录".into());
-        }
-        let ok = SHGetPathFromIDListW(pidl, display.as_mut_ptr());
-        CoTaskMemFree(pidl as *const c_void);
-        if ok == 0 {
-            return Err("无法获取所选目录".into());
-        }
-        let len = display
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(display.len());
-        Ok(String::from_utf16_lossy(&display[..len]))
-    }
+/// 原生「选择文件夹」对话框；在独立 STA 线程运行，避免在 GPUI 事件线程里嵌套模态消息循环导致闪退。
+pub fn pick_folder_dialog(initial_dir: &str) -> Result<String, String> {
+    let initial = initial_dir.trim().to_string();
+    let join = std::thread::Builder::new()
+        .name("ocri-folder-picker".into())
+        .stack_size(1024 * 1024)
+        .spawn(move || -> Result<String, String> {
+            unsafe {
+                let hr = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+                let should_uninit = hr >= 0;
+                let result = (|| {
+                    let title = wide("选择截图保存目录");
+                    let mut display = vec![0u16; 520];
+                    let bi = BROWSEINFOW {
+                        hwndOwner: null_mut(),
+                        pidlRoot: null_mut(),
+                        pszDisplayName: display.as_mut_ptr(),
+                        lpszTitle: title.as_ptr(),
+                        ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX,
+                        lpfn: None,
+                        lParam: 0,
+                        iImage: 0,
+                    };
+                    let _ = &initial;
+                    let pidl = SHBrowseForFolderW(&bi);
+                    if pidl.is_null() {
+                        return Err("已取消选择目录".into());
+                    }
+                    let ok = SHGetPathFromIDListW(pidl, display.as_mut_ptr());
+                    CoTaskMemFree(pidl as *const c_void);
+                    if ok == 0 {
+                        return Err("无法获取所选目录".into());
+                    }
+                    let len = display
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(display.len());
+                    Ok(String::from_utf16_lossy(&display[..len]))
+                })();
+                if should_uninit {
+                    CoUninitialize();
+                }
+                result
+            }
+        })
+        .map_err(|e| format!("无法启动目录选择窗口：{e}"))?;
+    join.join()
+        .map_err(|_| "选择目录窗口异常退出".to_string())?
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -335,7 +357,96 @@ unsafe fn capture_screen_rgba(x: i32, y: i32, w: i32, h: i32) -> Result<Vec<u8>,
     Ok(rgba)
 }
 
-/// 按 Z 序从顶层向下寻找包含指定屏幕坐标、且不是透明/不可见/系统壳的顶层窗口。
+static QUERY_BELOW: AtomicBool = AtomicBool::new(false);
+
+unsafe fn validated_window_rect(
+    hwnd: HWND,
+    overlay: HWND,
+    own_pid: u32,
+    vx: i32,
+    vy: i32,
+    vw: i32,
+    vh: i32,
+    screen_x: i32,
+    screen_y: i32,
+) -> Option<(i32, i32, i32, i32)> {
+    if hwnd.is_null()
+        || hwnd == overlay
+        || hwnd == GetShellWindow()
+        || hwnd == GetDesktopWindow()
+        || IsWindowVisible(hwnd) == 0
+        || IsIconic(hwnd) != 0
+    {
+        return None;
+    }
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == own_pid {
+        return None;
+    }
+    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+    // 跳过点击穿透/不激活悬浮层。
+    if ex & WS_EX_TRANSPARENT != 0 || ex & WS_EX_NOACTIVATE != 0 {
+        return None;
+    }
+    let mut class_buf = [0u16; 128];
+    let len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+    if len > 0 {
+        let class = String::from_utf16_lossy(&class_buf[..len as usize]);
+        if matches!(
+            class.as_str(),
+            "Progman"
+                | "WorkerW"
+                | "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "ApplicationManager_ImmersiveShellWindow"
+        ) {
+            return None;
+        }
+    }
+    let mut cloaked: u32 = 0;
+    if DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED as u32,
+        &mut cloaked as *mut u32 as *mut c_void,
+        size_of::<u32>() as u32,
+    ) == 0
+        && cloaked != 0
+    {
+        return None;
+    }
+    let mut rect: RECT = zeroed();
+    let dwm_ok = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+        &mut rect as *mut RECT as *mut c_void,
+        size_of::<RECT>() as u32,
+    ) == 0;
+    if !dwm_ok && GetWindowRect(hwnd, &mut rect) == 0 {
+        return None;
+    }
+    let pt = POINT {
+        x: screen_x,
+        y: screen_y,
+    };
+    if windows_sys::Win32::Graphics::Gdi::PtInRect(&rect, pt) == 0
+        || rect.right - rect.left < 4
+        || rect.bottom - rect.top < 4
+    {
+        return None;
+    }
+    let left = rect.left.max(vx);
+    let top = rect.top.max(vy);
+    let right = rect.right.min(vx + vw);
+    let bottom = rect.bottom.min(vy + vh);
+    if right - left < 4 || bottom - top < 4 {
+        return None;
+    }
+    Some((left - vx, top - vy, right - vx, bottom - vy))
+}
+
+/// 查找鼠标下方真实窗口：优先用 WindowFromPoint（查询期间让选区层对命中测试透明），
+/// 失败时再按 Z 序从顶到底回退查找。
 unsafe fn window_rect_below_overlay(
     overlay: HWND,
     screen_x: i32,
@@ -343,79 +454,31 @@ unsafe fn window_rect_below_overlay(
 ) -> Option<(i32, i32, i32, i32)> {
     let (vx, vy, vw, vh) = with_session(|s| (s.vx, s.vy, s.vw, s.vh))?;
     let own_pid = GetCurrentProcessId();
-    let shell = GetShellWindow();
-    let desktop = GetDesktopWindow();
+    let pt = POINT {
+        x: screen_x,
+        y: screen_y,
+    };
+    QUERY_BELOW.store(true, Ordering::SeqCst);
+    let mut hit = WindowFromPoint(pt);
+    QUERY_BELOW.store(false, Ordering::SeqCst);
+    if !hit.is_null() {
+        let root = GetAncestor(hit, GA_ROOT);
+        if !root.is_null() {
+            hit = root;
+        }
+        if let Some(rect) =
+            validated_window_rect(hit, overlay, own_pid, vx, vy, vw, vh, screen_x, screen_y)
+        {
+            return Some(rect);
+        }
+    }
     let mut hwnd = GetTopWindow(null_mut());
     while !hwnd.is_null() {
         let next = GetWindow(hwnd, GW_HWNDNEXT);
-        if hwnd != overlay
-            && hwnd != shell
-            && hwnd != desktop
-            && IsWindowVisible(hwnd) != 0
-            && IsIconic(hwnd) == 0
+        if let Some(rect) =
+            validated_window_rect(hwnd, overlay, own_pid, vx, vy, vw, vh, screen_x, screen_y)
         {
-            let mut pid: u32 = 0;
-            GetWindowThreadProcessId(hwnd, &mut pid);
-            if pid != own_pid {
-                let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-                // 跳过点击穿透/不激活的悬浮层（输入法候选、屏幕覆盖层等）。
-                if ex & WS_EX_TRANSPARENT == 0 && ex & WS_EX_NOACTIVATE == 0 {
-                    let mut class_buf = [0u16; 128];
-                    let len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
-                    let skip_class = if len > 0 {
-                        let class = String::from_utf16_lossy(&class_buf[..len as usize]);
-                        matches!(
-                            class.as_str(),
-                            "Progman"
-                                | "WorkerW"
-                                | "Shell_TrayWnd"
-                                | "Shell_SecondaryTrayWnd"
-                                | "ApplicationManager_ImmersiveShellWindow"
-                        )
-                    } else {
-                        false
-                    };
-                    if !skip_class {
-                        let mut cloaked: u32 = 0;
-                        let cloaked_now = DwmGetWindowAttribute(
-                            hwnd,
-                            DWMWA_CLOAKED as u32,
-                            &mut cloaked as *mut u32 as *mut c_void,
-                            size_of::<u32>() as u32,
-                        ) == 0
-                            && cloaked != 0;
-                        if !cloaked_now {
-                            let mut rect: RECT = zeroed();
-                            let dwm_ok = DwmGetWindowAttribute(
-                                hwnd,
-                                DWMWA_EXTENDED_FRAME_BOUNDS as u32,
-                                &mut rect as *mut RECT as *mut c_void,
-                                size_of::<RECT>() as u32,
-                            ) == 0;
-                            if !dwm_ok && GetWindowRect(hwnd, &mut rect) == 0 {
-                                hwnd = next;
-                                continue;
-                            }
-                            let pt = POINT {
-                                x: screen_x,
-                                y: screen_y,
-                            };
-                            if windows_sys::Win32::Graphics::Gdi::PtInRect(&rect, pt) != 0
-                                && rect.right - rect.left >= 4
-                                && rect.bottom - rect.top >= 4
-                            {
-                                let left = rect.left.max(vx);
-                                let top = rect.top.max(vy);
-                                let right = rect.right.min(vx + vw);
-                                let bottom = rect.bottom.min(vy + vh);
-                                if right - left >= 4 && bottom - top >= 4 {
-                                    return Some((left - vx, top - vy, right - vx, bottom - vy));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            return Some(rect);
         }
         hwnd = next;
     }
@@ -426,11 +489,8 @@ unsafe fn update_hover_at(overlay: HWND, x: i32, y: i32) -> bool {
     let Some((vx, vy, current)) = with_session(|s| (s.vx, s.vy, s.hover_rect)) else {
         return false;
     };
-    if let Some((l, t, r, b)) = current {
-        if x >= l && x < r && y >= t && y < b {
-            return false;
-        }
-    }
+    // 每次移动都重新命中：大窗口（如最大化的背景窗口）的矩形会覆盖前方小窗口，
+    // 不能只判断坐标是否仍在旧 hover 矩形内，否则会一直锁在背景大窗口上。
     let rect = window_rect_below_overlay(overlay, vx + x, vy + y);
     let changed = rect != current;
     if changed {
@@ -619,6 +679,13 @@ unsafe extern "system" fn overlay_proc(
                 return 0;
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_NCHITTEST => {
+            if QUERY_BELOW.load(Ordering::SeqCst) {
+                -1 // HTTRANSPARENT：仅供 WindowFromPoint 命中测试时穿透选区层
+            } else {
+                1 // HTCLIENT
+            }
         }
         WM_PAINT => {
             paint_overlay(hwnd);

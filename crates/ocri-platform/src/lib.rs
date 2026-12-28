@@ -110,12 +110,6 @@ pub fn create_pin_from_png(png: Vec<u8>, x: Option<i32>, y: Option<i32>) -> Resu
     }
 }
 
-/// 恢复先前可见的主窗口，但不抢占焦点/不激活（截图与贴图完成后不弹窗）。
-pub fn restore_main_window_no_activate() {
-    #[cfg(windows)]
-    windows_impl::restore_main_window_no_activate();
-}
-
 /// 注册三个全局快捷键（OCR 识屏 / 截图 / 贴图），分别触发独立回调。
 pub fn start_hotkey_listeners<F1, F2, F3>(
     ocr_hotkey: &str,
@@ -404,15 +398,6 @@ mod windows_impl {
             if !hwnd.is_null() {
                 // 截图期间临时隐藏主窗，不触发内存回收，避免紧接着弹出结果时重新换页。
                 ShowWindow(hwnd, SW_HIDE);
-            }
-        }
-    }
-
-    pub fn restore_main_window_no_activate() {
-        unsafe {
-            let hwnd = main_window();
-            if !hwnd.is_null() {
-                ShowWindow(hwnd, 4); // SW_SHOWNOACTIVATE
             }
         }
     }

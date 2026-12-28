@@ -780,60 +780,6 @@ fn render_hotkey_card(
         .into_any_element()
 }
 
-fn render_setting_switch_row(
-    app: &mut TranslateApp,
-    tokens: &ColorTokens,
-    _dark: bool,
-    window: &mut Window,
-    cx: &mut Context<TranslateApp>,
-    id: &'static str,
-    title: &'static str,
-    desc: &'static str,
-    get: fn(&TranslateApp) -> bool,
-    set: fn(&mut TranslateApp, bool),
-) -> AnyElement {
-    let pressed = app.pressed_switch.as_deref() == Some(id);
-    let switch = Switch::new(id, get(app))
-        .pressed(pressed)
-        .on_mouse_down(cx.listener(move |this, _, _, cx| {
-            this.pressed_switch = Some(id.to_string());
-            cx.notify();
-        }))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            let on = !get(this);
-            set(this, on);
-            this.apply_settings_now(cx);
-            cx.notify();
-        }))
-        .render(tokens, window, cx);
-    h_flex()
-        .w_full()
-        .min_h(px(40.))
-        .items_center()
-        .justify_between()
-        .gap(px(12.))
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w(px(0.))
-                .gap(px(2.))
-                .child(
-                    div()
-                        .md3e_type(TypeToken::TitleSmall)
-                        .text_color(tokens.on_surface)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .md3e_type(TypeToken::LabelSmall)
-                        .text_color(tokens.on_surface_variant)
-                        .child(desc),
-                ),
-        )
-        .child(switch)
-        .into_any_element()
-}
-
 fn render_screenshot_card(
     app: &mut TranslateApp,
     tokens: &ColorTokens,
@@ -841,30 +787,39 @@ fn render_screenshot_card(
     window: &mut Window,
     cx: &mut Context<TranslateApp>,
 ) -> AnyElement {
-    let master_row = render_setting_switch_row(
-        app,
-        tokens,
-        dark,
-        window,
-        cx,
-        "screenshot-enabled-switch",
-        "启用截图与贴图",
-        "默认关闭。开启后可用快捷键截图并自动保存，或框选后直接贴图；关闭时不响应截图与贴图快捷键。",
-        |a| a.screenshot_enabled,
-        |a, on| a.screenshot_enabled = on,
-    );
+    let pressed = app.pressed_switch.as_deref() == Some("screenshot-enabled-switch");
+    let enabled_switch = Switch::new("screenshot-enabled-switch", app.screenshot_enabled)
+        .pressed(pressed)
+        .on_mouse_down(cx.listener(|this, _, _, cx| {
+            this.pressed_switch = Some("screenshot-enabled-switch".to_string());
+            cx.notify();
+        }))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.screenshot_enabled = !this.screenshot_enabled;
+            this.apply_settings_now(cx);
+            cx.notify();
+        }))
+        .render(tokens, window, cx);
     let mut card = Card::outlined(tokens, dark)
         .px(px(14.))
-        .pt(px(4.))
+        .pt(px(2.))
         .pb(px(10.))
         .gap(px(6.))
         .child(
-            div()
-                .md3e_type(TypeToken::TitleSmall)
-                .text_color(tokens.on_surface)
-                .child("截图与贴图"),
-        )
-        .child(master_row);
+            h_flex()
+                .w_full()
+                .h(px(40.))
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .md3e_type(TypeToken::TitleSmall)
+                        .text_color(tokens.on_surface)
+                        .child("截图与贴图"),
+                )
+                .child(enabled_switch),
+        );
     if app.screenshot_enabled {
         let shot_row = render_hotkey_row(
             app,
