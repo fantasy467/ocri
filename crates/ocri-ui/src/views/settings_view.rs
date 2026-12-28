@@ -1610,6 +1610,16 @@ fn build_translate_param_card(
                         .into_any_element(),
                 );
             }
+            "google2" => {
+                title = "谷歌翻译 2 参数".to_string();
+                rows.push(
+                    div()
+                        .md3e_type(TypeToken::LabelSmall)
+                        .text_color(tokens.on_surface_variant)
+                        .child("免 Key 新版网页 RPC 接口（batchexecute / MkEWBc），无需配置；点击下方按钮会发送测试词验证当前网络是否能正常返回翻译。")
+                        .into_any_element(),
+                );
+            }
             "bing" => {
                 title = "微软翻译参数".to_string();
                 rows.push(

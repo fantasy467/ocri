@@ -21,6 +21,7 @@ pub const OCR_CHOICES: &[(&str, &str)] = &[
 /// 设置页展示并可切换的翻译服务。
 pub const TRANSLATE_CHOICES: &[(&str, &str)] = &[
     ("google", "谷歌翻译"),
+    ("google2", "谷歌翻译 2"),
     ("google_cloud", "Google Cloud 翻译"),
     ("bing", "微软翻译"),
     ("lingva", "Lingva / 备用翻译"),

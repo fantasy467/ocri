@@ -2,6 +2,7 @@ use crate::{TranslateContext, TranslateService};
 use async_trait::async_trait;
 use ocri_core::{TranslateData, TranslateResult};
 use ocri_net::{HttpClient, NetError};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -205,7 +206,7 @@ impl TranslateService for Google {
                 bases.push(b.to_string());
             }
         }
-        // 并行探测所有单端点 + clients5 批量端点，避免串行超时把总等待拉长到几十秒。
+        // 并行探测 GTX 单端点（自定义镜像 + translate.googleapis.com + translate.google.com），避免串行超时把总等待拉长到几十秒。
         use futures::stream::{FuturesUnordered, StreamExt};
         let mut tasks: FuturesUnordered<
             futures::future::BoxFuture<'_, Result<TranslateData, NetError>>,
@@ -253,45 +254,6 @@ impl TranslateService for Google {
                 })
             }));
         }
-        {
-            let headers = headers.clone();
-            let fl = fl.clone();
-            let tl = tl.clone();
-            let text = text.to_string();
-            tasks.push(Box::pin(async move {
-                let query = vec![
-                    ("client", "dict-chrome-ex".to_string()),
-                    ("sl", fl),
-                    ("tl", tl.clone()),
-                    ("hl", tl),
-                    ("ie", "UTF-8".to_string()),
-                    ("oe", "UTF-8".to_string()),
-                    ("q", text),
-                ];
-                let resp = client
-                    .send(
-                        reqwest::Method::GET,
-                        "https://clients5.google.com/translate_a/t",
-                        &headers,
-                        &query,
-                        None,
-                        Some(std::time::Duration::from_secs(10)),
-                    )
-                    .await?;
-                if resp.status.is_success() {
-                    if let Ok(val) = serde_json::from_str::<Value>(&resp.text) {
-                        let out = extract_batch_text(&val);
-                        if !out.trim().is_empty() {
-                            return Ok(TranslateData::Text(out.trim().to_string()));
-                        }
-                    }
-                }
-                Err(NetError::Http {
-                    status: resp.status.as_u16(),
-                    body: resp.text,
-                })
-            }));
-        }
         let mut first_err: Option<NetError> = None;
         while let Some(result) = tasks.next().await {
             match result {
@@ -312,6 +274,180 @@ impl TranslateService for Google {
         Err(first_err
             .map(|e| e.friendly("google"))
             .unwrap_or_else(|| "Google 翻译请求失败，请检查网络或代理设置".into()))
+    }
+}
+
+// ---------- Google 翻译 2：新版网页 RPC（batchexecute MkEWBc，免 Key） ----------
+pub struct Google2;
+
+fn extract_html_token(html: &str, name: &str) -> Option<String> {
+    let key = format!("\"{name}\":\"");
+    let start = html.find(&key)? + key.len();
+    let rest = &html[start..];
+    let end = rest.find('"')?;
+    let v = rest[..end]
+        .replace("\\x2d", "-")
+        .replace("\\u002d", "-")
+        .replace("\\/", "/");
+    if v.is_empty() {
+        None
+    } else {
+        Some(v)
+    }
+}
+
+fn parse_google_rpc_response(raw: &str) -> Option<Value> {
+    let start = raw.find('[')?;
+    let mut de = serde_json::Deserializer::from_str(&raw[start..]);
+    let outer = Value::deserialize(&mut de).ok()?;
+    let envs = outer.as_array()?;
+    for env in envs {
+        let Some(arr) = env.as_array() else {
+            continue;
+        };
+        if arr.first().and_then(|x| x.as_str()) == Some("wrb.fr")
+            && arr.get(1).and_then(|x| x.as_str()) == Some("MkEWBc")
+        {
+            if let Some(inner) = arr.get(2).and_then(|x| x.as_str()) {
+                if let Ok(v) = serde_json::from_str::<Value>(inner) {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_google_rpc_text(v: &Value) -> Option<String> {
+    // 与 GTranslate GoogleTranslator2 一致：v[1][0][0] 为译文块；
+    // 有分块时取 [5][*][0] 用空格拼接，否则取 [0]。
+    let seg = v.get(1)?.get(0)?.get(0)?;
+    let out = if seg.as_array().map(|a| a.len()).unwrap_or(0) > 5
+        && seg.get(5).map(|x| x.is_array()).unwrap_or(false)
+    {
+        seg.get(5)?
+            .as_array()?
+            .iter()
+            .filter_map(|x| x.get(0).and_then(|y| y.as_str()))
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        seg.get(0)?.as_str()?.to_string()
+    };
+    let out = out.trim().to_string();
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+#[async_trait]
+impl TranslateService for Google2 {
+    fn name(&self) -> &'static str {
+        "google2"
+    }
+
+    async fn translate(
+        &self,
+        client: &HttpClient,
+        text: &str,
+        from: &str,
+        to: &str,
+        ctx: &TranslateContext,
+    ) -> Result<TranslateResult, String> {
+        let fl = schema_of("google", from);
+        let tl = schema_of("google", to);
+        let base = normalize_base(&cfg_str(
+            &ctx.config,
+            "custom_url",
+            "https://translate.google.com",
+        ));
+        let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/133.0.0.0 Safari/537.36";
+        let headers = vec![
+            ("accept", "*/*".to_string()),
+            ("accept-language", "zh-CN,zh;q=0.9,en;q=0.8".to_string()),
+            ("user-agent", ua.to_string()),
+        ];
+        // 先尝试取页面里的 FdrFJe（f.sid）与 cfb2h（bl）；取不到也继续请求。
+        let mut sid: Option<String> = None;
+        let mut bl: Option<String> = None;
+        if let Ok(resp) = client
+            .send(
+                reqwest::Method::GET,
+                &format!("{base}/"),
+                &headers,
+                &[],
+                None,
+                Some(std::time::Duration::from_secs(8)),
+            )
+            .await
+        {
+            if resp.status.is_success() {
+                sid = extract_html_token(&resp.text, "FdrFJe");
+                bl = extract_html_token(&resp.text, "cfb2h");
+            }
+        }
+        let payload = json!([[text, fl, tl, 1], []]);
+        let payload_str = payload.to_string();
+        let request = json!([[["MkEWBc", payload_str, Value::Null, "generic"]]]);
+        let freq = request.to_string();
+        let mut query = vec![("rpcids", "MkEWBc".to_string())];
+        if let Some(s) = sid {
+            query.push(("f.sid", s));
+        }
+        if let Some(b) = bl {
+            query.push(("bl", b));
+        }
+        query.push(("hl", "zh-CN".to_string()));
+        query.push(("soc-app", "1".to_string()));
+        query.push(("soc-platform", "1".to_string()));
+        query.push(("soc-device", "1".to_string()));
+        query.push(("_reqid", format!("{}", 100000 + (now_millis() % 900000))));
+        query.push(("rt", "c".to_string()));
+        let post_headers = vec![
+            (
+                "content-type",
+                "application/x-www-form-urlencoded;charset=UTF-8".to_string(),
+            ),
+            ("accept", "*/*".to_string()),
+            ("accept-language", "zh-CN,zh;q=0.9,en;q=0.8".to_string()),
+            ("user-agent", ua.to_string()),
+            ("origin", base.clone()),
+            ("referer", format!("{base}/")),
+        ];
+        let body = format!("f.req={}", urlencoding::encode(&freq));
+        let resp = client
+            .send(
+                reqwest::Method::POST,
+                &format!("{base}/_/TranslateWebserverUi/data/batchexecute"),
+                &post_headers,
+                &query,
+                Some(reqwest::Body::from(body)),
+                Some(std::time::Duration::from_secs(15)),
+            )
+            .await
+            .map_err(|e| e.friendly("google2"))?;
+        if !resp.status.is_success() {
+            return Err(format!(
+                "Google 翻译 2 请求失败（HTTP {}）：{}",
+                resp.status.as_u16(),
+                truncate(&resp.text, 160)
+            ));
+        }
+        let Some(inner) = parse_google_rpc_response(&resp.text) else {
+            return Err(format!(
+                "Google 翻译 2 返回异常：{}",
+                truncate(&resp.text, 160)
+            ));
+        };
+        let Some(text_out) = extract_google_rpc_text(&inner) else {
+            return Err(format!(
+                "Google 翻译 2 未解析到译文：{}",
+                truncate(&inner.to_string(), 160)
+            ));
+        };
+        Ok(TranslateResult::text("google2", text_out))
     }
 }
 
@@ -383,31 +519,6 @@ fn parse_google_single(v: &Value) -> Option<TranslateData> {
         None
     } else {
         Some(TranslateData::Text(target.to_string()))
-    }
-}
-
-fn extract_batch_text(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Array(arr) => {
-            if let Some(s) = arr.first().and_then(|x| x.as_str()) {
-                return s.to_string();
-            }
-            arr.iter().map(extract_batch_text).collect::<String>()
-        }
-        Value::Object(map) => {
-            if let Some(sentences) = map.get("sentences").and_then(|x| x.as_array()) {
-                return sentences
-                    .iter()
-                    .filter_map(|s| s.get("trans").and_then(|x| x.as_str()))
-                    .collect::<String>();
-            }
-            if let Some(t) = map.get("trans").and_then(|x| x.as_str()) {
-                return t.to_string();
-            }
-            String::new()
-        }
-        _ => String::new(),
     }
 }
 
@@ -1713,6 +1824,7 @@ impl TranslateService for NotImplemented {
 pub fn make(name: &str) -> Option<Box<dyn TranslateService>> {
     match name {
         "google" => Some(Box::new(Google)),
+        "google2" => Some(Box::new(Google2)),
         "google_cloud" => Some(Box::new(GoogleCloud)),
         "geminipro" => Some(Box::new(Gemini)),
         "openai" => Some(Box::new(OpenAiLike {
@@ -1938,5 +2050,43 @@ mod tests {
             TranslateData::Text(text) => assert_eq!(text, "你好"),
             _ => panic!("expected text"),
         }
+    }
+
+    #[test]
+    fn google_rpc_parses_translation_and_chunks() {
+        let inner = json!([null, [[["你好世界"]]], "zh-CN"]);
+        let outer = json!([[
+            "wrb.fr",
+            "MkEWBc",
+            inner.to_string(),
+            null,
+            null,
+            null,
+            "generic"
+        ]]);
+        let raw = format!(")]}}'\n\n{}", outer);
+        let parsed = parse_google_rpc_response(&raw).unwrap();
+        assert_eq!(
+            extract_google_rpc_text(&parsed).as_deref(),
+            Some("你好世界")
+        );
+
+        let chunked = json!([
+            null,
+            [[[
+                "",
+                null,
+                null,
+                null,
+                null,
+                [["你好", null], ["，", null], ["世界", null]]
+            ]]],
+            "zh-CN"
+        ]);
+        assert_eq!(
+            extract_google_rpc_text(&chunked).as_deref(),
+            Some("你好 ， 世界")
+        );
+        assert_eq!(schema_of("google", "zh_cn"), "zh-CN");
     }
 }
