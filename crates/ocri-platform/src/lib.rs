@@ -16,72 +16,27 @@ pub fn init_process() {
 pub enum ScreenshotMode {
     /// 截图完成后直接返回 PNG 交给 OCR（原 OCR 识屏流程）。
     Ocr,
-    /// 普通截图：按 `auto_save` 自动保存到目录，或停留在截图工具条。
+    /// 普通截图：选区完成后直接保存 PNG 到设定目录。
     Screenshot,
     /// 框选后直接返回 PNG 用于贴图。
     Pin,
 }
 
-/// 截图停留状态工具条按钮显隐（关闭按钮始终显示）。
-#[derive(Clone, Debug)]
-pub struct ScreenshotToolbarFlags {
-    pub save: bool,
-    pub copy: bool,
-    pub pin: bool,
-    pub ocr: bool,
-}
-
-impl Default for ScreenshotToolbarFlags {
-    fn default() -> Self {
-        Self {
-            save: true,
-            copy: true,
-            pin: true,
-            ocr: true,
-        }
-    }
-}
-
-/// 原生工具条配色，由 UI crate 从当前主题 tokens 转换后传入（0xRRGGBB）。
-#[derive(Clone, Debug)]
-pub struct ScreenshotTheme {
-    pub surface: u32,
-    pub on_surface: u32,
-    pub primary: u32,
-    pub on_primary: u32,
-}
-
-impl Default for ScreenshotTheme {
-    fn default() -> Self {
-        Self {
-            surface: 0xFFFFFF,
-            on_surface: 0x1D1B20,
-            primary: 0x3A6FB0,
-            on_primary: 0xFFFFFF,
-        }
-    }
-}
-
-/// 截图选项。
+/// 精简截图选项：截图与贴图共用同一套窗口预选/自由框选逻辑。
 #[derive(Clone, Debug)]
 pub struct ScreenshotOptions {
     pub mode: ScreenshotMode,
-    pub hover_window: bool,
-    pub auto_save: bool,
     pub save_dir: String,
-    pub toolbar: ScreenshotToolbarFlags,
-    pub theme: ScreenshotTheme,
+    /// 选区高亮边框颜色（0xRRGGBB）。
+    pub accent: u32,
 }
 
 impl Default for ScreenshotOptions {
     fn default() -> Self {
         Self {
             mode: ScreenshotMode::Screenshot,
-            hover_window: true,
-            auto_save: true,
             save_dir: String::new(),
-            toolbar: ScreenshotToolbarFlags::default(),
-            theme: ScreenshotTheme::default(),
+            accent: 0x3A6FB0,
         }
     }
 }
@@ -93,7 +48,6 @@ pub enum ScreenshotOutcome {
     Saved { path: String },
     Ocr { png: Vec<u8> },
     Pin { png: Vec<u8>, x: i32, y: i32 },
-    Copied,
 }
 
 /// 默认截图保存目录：图片/Ocri，无法获取图片目录时退到配置目录或临时目录。
@@ -105,7 +59,20 @@ pub fn default_screenshot_dir() -> String {
     dir.to_string_lossy().to_string()
 }
 
-/// 全屏选区截图（支持悬停窗口预选、单击窗口/拖动框选、自动保存或停留工具条）。
+/// 鼠标选择截图保存文件夹（Windows 原生目录选择框）。
+pub fn pick_folder_dialog(initial_dir: &str) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        screenshot::pick_folder_dialog(initial_dir)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = initial_dir;
+        Err("选择目录仅支持 Windows".into())
+    }
+}
+
+/// 全屏选区截图（悬停窗口预选、单击窗口/拖动框选、自动保存）。
 pub fn capture_screenshot(options: ScreenshotOptions) -> Result<ScreenshotOutcome, String> {
     #[cfg(windows)]
     {
@@ -122,8 +89,6 @@ pub fn capture_screenshot(options: ScreenshotOptions) -> Result<ScreenshotOutcom
 pub fn capture_selection() -> Result<Vec<u8>, String> {
     match capture_screenshot(ScreenshotOptions {
         mode: ScreenshotMode::Ocr,
-        hover_window: false,
-        auto_save: false,
         ..Default::default()
     })? {
         ScreenshotOutcome::Ocr { png } => Ok(png),
@@ -145,24 +110,10 @@ pub fn create_pin_from_png(png: Vec<u8>, x: Option<i32>, y: Option<i32>) -> Resu
     }
 }
 
-/// 把剪贴板里的图片贴到屏幕上。
-pub fn create_pin_from_clipboard() -> Result<(), String> {
+/// 恢复先前可见的主窗口，但不抢占焦点/不激活（截图与贴图完成后不弹窗）。
+pub fn restore_main_window_no_activate() {
     #[cfg(windows)]
-    {
-        screenshot::create_pin_from_clipboard()
-    }
-    #[cfg(not(windows))]
-    {
-        Err("贴图仅支持 Windows".into())
-    }
-}
-
-/// 设置贴图右键「识别文字」的事件接收端（发送 PNG 字节给 UI 启动 OCR）。
-pub fn set_pin_ocr_sender(tx: std::sync::mpsc::Sender<Vec<u8>>) {
-    #[cfg(windows)]
-    screenshot::set_pin_ocr_sender(tx);
-    #[cfg(not(windows))]
-    let _ = tx;
+    windows_impl::restore_main_window_no_activate();
 }
 
 /// 注册三个全局快捷键（OCR 识屏 / 截图 / 贴图），分别触发独立回调。
@@ -453,6 +404,15 @@ mod windows_impl {
             if !hwnd.is_null() {
                 // 截图期间临时隐藏主窗，不触发内存回收，避免紧接着弹出结果时重新换页。
                 ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
+
+    pub fn restore_main_window_no_activate() {
+        unsafe {
+            let hwnd = main_window();
+            if !hwnd.is_null() {
+                ShowWindow(hwnd, 4); // SW_SHOWNOACTIVATE
             }
         }
     }
@@ -1142,8 +1102,11 @@ mod windows_impl {
                                 };
                             }
                             Ok(HotkeyCmd::Set { specs, ack }) => {
-                                let unchanged = (0..HOTKEY_SLOTS)
-                                    .all(|i| parse_optional_hotkey(&specs[i]) == slots[i].current);
+                                let unchanged = (0..HOTKEY_SLOTS).all(|i| {
+                                    let key = parse_optional_hotkey(&specs[i]);
+                                    key == slots[i].current
+                                        && (key.is_none() || slots[i].registered)
+                                });
                                 if unchanged {
                                     let _ = ack.send(Ok(()));
                                     continue;

@@ -500,9 +500,6 @@ enum UiEvent {
         restore_main: bool,
         result: Result<ocri_platform::ScreenshotOutcome, String>,
     },
-    PinClipboard {
-        result: Result<(), String>,
-    },
 }
 
 fn hsla_to_rgb_u32(color: Hsla) -> u32 {
@@ -513,13 +510,8 @@ fn hsla_to_rgb_u32(color: Hsla) -> u32 {
     (r << 16) | (g << 8) | b
 }
 
-fn screenshot_theme_from_tokens(tokens: &ColorTokens) -> ocri_platform::ScreenshotTheme {
-    ocri_platform::ScreenshotTheme {
-        surface: hsla_to_rgb_u32(tokens.surface_container_low),
-        on_surface: hsla_to_rgb_u32(tokens.on_surface),
-        primary: hsla_to_rgb_u32(tokens.primary),
-        on_primary: hsla_to_rgb_u32(tokens.on_primary),
-    }
+fn screenshot_accent_from_tokens(tokens: &ColorTokens) -> u32 {
+    hsla_to_rgb_u32(tokens.primary)
 }
 
 fn build_screenshot_options(
@@ -529,20 +521,10 @@ fn build_screenshot_options(
     let dark = config.string("app_theme", "system") == "dark";
     let palette = config.string("app_palette", DEFAULT_PALETTE_ID);
     let tokens = ColorTokens::for_palette(&palette, dark);
-    let hover_window =
-        mode != ocri_platform::ScreenshotMode::Ocr && config.bool("screenshot_hover_window", true);
     ocri_platform::ScreenshotOptions {
         mode,
-        hover_window,
-        auto_save: config.bool("screenshot_auto_save", true),
         save_dir: config.string("screenshot_save_dir", ""),
-        toolbar: ocri_platform::ScreenshotToolbarFlags {
-            save: config.bool("screenshot_toolbar_save", true),
-            copy: config.bool("screenshot_toolbar_copy", true),
-            pin: config.bool("screenshot_toolbar_pin", true),
-            ocr: config.bool("screenshot_toolbar_ocr", true),
-        },
-        theme: screenshot_theme_from_tokens(&tokens),
+        accent: screenshot_accent_from_tokens(&tokens),
     }
 }
 
@@ -775,14 +757,8 @@ pub(crate) struct TranslateApp {
     pub(crate) screenshot_hotkey_text: String,
     pub(crate) pin_hotkey_text: String,
     pub(crate) hotkey_target: HotkeySlot,
-    pub(crate) screenshot_hover_window: bool,
-    pub(crate) screenshot_auto_save: bool,
+    pub(crate) screenshot_enabled: bool,
     screenshot_save_dir_input: Entity<InputState>,
-    pub(crate) screenshot_toolbar_save: bool,
-    pub(crate) screenshot_toolbar_copy: bool,
-    pub(crate) screenshot_toolbar_pin: bool,
-    pub(crate) screenshot_toolbar_ocr: bool,
-    pub(crate) pin_hotkey_clipboard: bool,
     pub(crate) open_lang_menu: Option<LangMenuSide>,
     pub(crate) menu_anim: LangMenuAnim,
     pub(crate) tab_transition: TabTransition,
@@ -910,16 +886,6 @@ fn spawn_capture_worker(
             restore_main,
             result: res,
         });
-    });
-}
-
-fn spawn_pin_clipboard_worker(tx: Sender<UiEvent>) {
-    std::thread::spawn(move || {
-        let result = ocri_platform::create_pin_from_clipboard();
-        if let Err(e) = &result {
-            log::warn!("贴图失败：{}", e);
-        }
-        let _ = tx.send(UiEvent::PinClipboard { result });
     });
 }
 
@@ -1149,17 +1115,9 @@ impl TranslateApp {
         let hotkey_text = hotkey.clone();
         let screenshot_hotkey_text = form.screenshot_hotkey.clone();
         let pin_hotkey_text = form.pin_hotkey.clone();
-        let screenshot_hover_window = form.screenshot_hover_window;
-        let screenshot_auto_save = form.screenshot_auto_save;
-        let screenshot_toolbar_save = form.screenshot_toolbar_save;
-        let screenshot_toolbar_copy = form.screenshot_toolbar_copy;
-        let screenshot_toolbar_pin = form.screenshot_toolbar_pin;
-        let screenshot_toolbar_ocr = form.screenshot_toolbar_ocr;
-        let pin_hotkey_clipboard = form.pin_hotkey_clipboard;
+        let screenshot_enabled = form.screenshot_enabled;
         let focus_handle = cx.focus_handle();
         let (tx, rx) = std::sync::mpsc::channel::<UiEvent>();
-        let (pin_ocr_tx, pin_ocr_rx) = std::sync::mpsc::channel::<Vec<u8>>();
-        ocri_platform::set_pin_ocr_sender(pin_ocr_tx);
         let mut this = Self {
             pinned: config.bool("translate_always_on_top", false),
             config,
@@ -1222,14 +1180,8 @@ impl TranslateApp {
             screenshot_hotkey_text,
             pin_hotkey_text,
             hotkey_target: HotkeySlot::Ocr,
-            screenshot_hover_window,
-            screenshot_auto_save,
+            screenshot_enabled,
             screenshot_save_dir_input: screenshot_save_dir_input.clone(),
-            screenshot_toolbar_save,
-            screenshot_toolbar_copy,
-            screenshot_toolbar_pin,
-            screenshot_toolbar_ocr,
-            pin_hotkey_clipboard,
             open_lang_menu: None,
             menu_anim: LangMenuAnim::settled(),
             tab_transition: TabTransition::settled(),
@@ -1354,6 +1306,14 @@ impl TranslateApp {
         let hotkey_cfg_shot = this.config.clone();
         let hotkey_tx_pin = tx.clone();
         let hotkey_cfg_pin = this.config.clone();
+        let (initial_shot_hotkey, initial_pin_hotkey) = if this.screenshot_enabled {
+            (
+                this.screenshot_hotkey_text.clone(),
+                this.pin_hotkey_text.clone(),
+            )
+        } else {
+            (String::new(), String::new())
+        };
         if let Err(e) = ocri_platform::start_hotkey_listeners(
             &this.hotkey_text,
             move || {
@@ -1364,8 +1324,11 @@ impl TranslateApp {
                     hotkey_cfg_ocr.clone(),
                 );
             },
-            &this.screenshot_hotkey_text,
+            &initial_shot_hotkey,
             move || {
+                if !hotkey_cfg_shot.bool("screenshot_enabled", false) {
+                    return;
+                }
                 spawn_capture_worker(
                     hotkey_tx_shot.clone(),
                     CaptureOrigin::Screenshot,
@@ -1373,18 +1336,17 @@ impl TranslateApp {
                     hotkey_cfg_shot.clone(),
                 );
             },
-            &this.pin_hotkey_text,
+            &initial_pin_hotkey,
             move || {
-                if hotkey_cfg_pin.bool("pin_hotkey_clipboard", true) {
-                    spawn_pin_clipboard_worker(hotkey_tx_pin.clone());
-                } else {
-                    spawn_capture_worker(
-                        hotkey_tx_pin.clone(),
-                        CaptureOrigin::PinSelect,
-                        ocri_platform::ScreenshotMode::Pin,
-                        hotkey_cfg_pin.clone(),
-                    );
+                if !hotkey_cfg_pin.bool("screenshot_enabled", false) {
+                    return;
                 }
+                spawn_capture_worker(
+                    hotkey_tx_pin.clone(),
+                    CaptureOrigin::PinSelect,
+                    ocri_platform::ScreenshotMode::Pin,
+                    hotkey_cfg_pin.clone(),
+                );
             },
         ) {
             log::warn!("全局快捷键未生效：{}", e);
@@ -1412,11 +1374,7 @@ impl TranslateApp {
                         restore_main,
                         result,
                     } => app.on_screenshot_event(origin, restore_main, result, cx),
-                    UiEvent::PinClipboard { result } => app.on_pin_clipboard_result(result, cx),
                 });
-            }
-            while let Ok(png) = pin_ocr_rx.try_recv() {
-                let _ = this.update(cx, |app, cx| app.begin_ocr_png(png, cx));
             }
         })
         .detach();
@@ -1625,7 +1583,8 @@ impl TranslateApp {
 
     fn restore_main_if_needed(&mut self, restore_main: bool, cx: &mut Context<Self>) {
         if restore_main {
-            ocri_platform::focus_main_window();
+            // 截图/贴图完成后只恢复原先可见的主窗，不激活、不抢占焦点、不弹窗。
+            ocri_platform::restore_main_window_no_activate();
         }
         cx.notify();
     }
@@ -1644,10 +1603,6 @@ impl TranslateApp {
             Ok(ocri_platform::ScreenshotOutcome::Saved { path }) => {
                 log::info!("截图已保存：{}", path);
                 self.status_line = format!("截图已保存：{path}");
-                self.restore_main_if_needed(restore_main, cx);
-            }
-            Ok(ocri_platform::ScreenshotOutcome::Copied) => {
-                self.status_line = "已复制截图到剪贴板".into();
                 self.restore_main_if_needed(restore_main, cx);
             }
             Ok(ocri_platform::ScreenshotOutcome::Pin { png, x, y }) => {
@@ -1686,20 +1641,6 @@ impl TranslateApp {
                     self.status_line = format!("截图失败：{}", e);
                     self.restore_main_if_needed(restore_main, cx);
                 }
-            }
-        }
-    }
-
-    fn on_pin_clipboard_result(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
-        match result {
-            Ok(()) => {
-                self.status_line = "已贴出剪贴板图片".into();
-                cx.notify();
-            }
-            Err(e) => {
-                self.status_line = format!("贴图失败：{e}");
-                self.present_main_window(cx);
-                cx.notify();
             }
         }
     }
@@ -1770,16 +1711,10 @@ impl TranslateApp {
             })
             .collect();
         form.hotkey = self.hotkey_text.clone();
+        form.screenshot_enabled = self.screenshot_enabled;
         form.screenshot_hotkey = self.screenshot_hotkey_text.clone();
         form.pin_hotkey = self.pin_hotkey_text.clone();
-        form.screenshot_hover_window = self.screenshot_hover_window;
-        form.screenshot_auto_save = self.screenshot_auto_save;
         form.screenshot_save_dir = val(&self.screenshot_save_dir_input);
-        form.screenshot_toolbar_save = self.screenshot_toolbar_save;
-        form.screenshot_toolbar_copy = self.screenshot_toolbar_copy;
-        form.screenshot_toolbar_pin = self.screenshot_toolbar_pin;
-        form.screenshot_toolbar_ocr = self.screenshot_toolbar_ocr;
-        form.pin_hotkey_clipboard = self.pin_hotkey_clipboard;
         form
     }
 
@@ -2145,6 +2080,7 @@ impl TranslateApp {
             .config
             .string("screenshot_hotkey", DEFAULT_SCREENSHOT_HOTKEY);
         let old_pin_hotkey = self.config.string("pin_hotkey", DEFAULT_PIN_HOTKEY);
+        let old_screenshot_enabled = self.config.bool("screenshot_enabled", false);
         let form = self.collect_settings_form(cx);
         let report = form.apply(&self.config);
         if let Err(e) = ocri_platform::set_auto_start(form.auto_start) {
@@ -2152,17 +2088,24 @@ impl TranslateApp {
         }
         self.hotkey_suspended = false;
         #[cfg(windows)]
-        let hotkey_res = ocri_platform::update_hotkeys(
-            &self.config.string("ocr_hotkey", DEFAULT_HOTKEY),
-            &self
+        let hotkey_res = {
+            let ocr_key = self.config.string("ocr_hotkey", DEFAULT_HOTKEY);
+            let shot_key = self
                 .config
-                .string("screenshot_hotkey", DEFAULT_SCREENSHOT_HOTKEY),
-            &self.config.string("pin_hotkey", DEFAULT_PIN_HOTKEY),
-        );
+                .string("screenshot_hotkey", DEFAULT_SCREENSHOT_HOTKEY);
+            let pin_key = self.config.string("pin_hotkey", DEFAULT_PIN_HOTKEY);
+            let enabled = self.config.bool("screenshot_enabled", false);
+            ocri_platform::update_hotkeys(
+                &ocr_key,
+                if enabled { shot_key.as_str() } else { "" },
+                if enabled { pin_key.as_str() } else { "" },
+            )
+        };
         #[cfg(not(windows))]
         let hotkey_res: Result<(), String> = Ok(());
         if let Err(e) = hotkey_res {
-            // 任意快捷键注册失败时整体回滚配置，运行中继续使用旧热键。
+            log::warn!("全局快捷键更新失败：{}", e);
+            // 任意快捷键注册失败时整体回滚配置，运行中继续使用旧热键与旧总开关。
             self.config.set("ocr_hotkey", serde_json::json!(old_hotkey));
             self.config.set(
                 "screenshot_hotkey",
@@ -2170,13 +2113,18 @@ impl TranslateApp {
             );
             self.config
                 .set("pin_hotkey", serde_json::json!(old_pin_hotkey));
+            self.config.set(
+                "screenshot_enabled",
+                serde_json::json!(old_screenshot_enabled),
+            );
             self.hotkey_text = old_hotkey.clone();
             self.screenshot_hotkey_text = old_screenshot_hotkey;
             self.pin_hotkey_text = old_pin_hotkey;
+            self.screenshot_enabled = old_screenshot_enabled;
             self.save_status = if report.proxy_error {
                 format!("{}；{}", report.status_message(), e)
             } else {
-                format!("{}；已保留原快捷键", e)
+                format!("{}；已保留原设置", e)
             };
         } else if report.proxy_error {
             self.save_status = report.status_message().to_string();

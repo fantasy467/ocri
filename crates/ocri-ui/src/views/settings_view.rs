@@ -774,29 +774,9 @@ fn render_hotkey_card(
         "OCR 识屏快捷键",
         HotkeySlot::Ocr,
     );
-    let shot_row = render_hotkey_row(
-        app,
-        tokens,
-        window,
-        cx,
-        "screenshot-hotkey-recorder",
-        "截图快捷键",
-        HotkeySlot::Screenshot,
-    );
-    let pin_row = render_hotkey_row(
-        app,
-        tokens,
-        window,
-        cx,
-        "pin-hotkey-recorder",
-        "贴图快捷键",
-        HotkeySlot::Pin,
-    );
     Card::outlined(tokens, dark)
         .px(px(14.))
         .child(ocr_row)
-        .child(shot_row)
-        .child(pin_row)
         .into_any_element()
 }
 
@@ -823,7 +803,6 @@ fn render_setting_switch_row(
             let on = !get(this);
             set(this, on);
             this.apply_settings_now(cx);
-            this.save_status = "已自动保存并立即生效".to_string();
             cx.notify();
         }))
         .render(tokens, window, cx);
@@ -862,108 +841,19 @@ fn render_screenshot_card(
     window: &mut Window,
     cx: &mut Context<TranslateApp>,
 ) -> AnyElement {
-    let auto_save_row = render_setting_switch_row(
+    let master_row = render_setting_switch_row(
         app,
         tokens,
         dark,
         window,
         cx,
-        "screenshot-auto-save-switch",
-        "截图后自动保存到自定义目录",
-        "开启：单击窗口或拖动框选完成后直接保存；关闭：停留在截图工具条，可手动保存、复制、贴图或 OCR。",
-        |a| a.screenshot_auto_save,
-        |a, on| a.screenshot_auto_save = on,
+        "screenshot-enabled-switch",
+        "启用截图与贴图",
+        "默认关闭。开启后可用快捷键截图并自动保存，或框选后直接贴图；关闭时不响应截图与贴图快捷键。",
+        |a| a.screenshot_enabled,
+        |a, on| a.screenshot_enabled = on,
     );
-    let save_dir_row = v_flex()
-        .w_full()
-        .gap(px(4.))
-        .child(
-            div()
-                .md3e_type(TypeToken::LabelSmall)
-                .text_color(tokens.on_surface_variant)
-                .child("截图保存目录（留空使用默认图片目录下的 Ocri 文件夹）"),
-        )
-        .child(field(
-            "screenshot-save-dir",
-            &app.screenshot_save_dir_input,
-            tokens,
-            window,
-            cx,
-        ))
-        .into_any_element();
-    let hover_row = render_setting_switch_row(
-        app,
-        tokens,
-        dark,
-        window,
-        cx,
-        "screenshot-hover-window-switch",
-        "鼠标悬停自动框选窗口",
-        "开启：鼠标所在窗口默认高亮，单击截整个窗口，按住拖动则改为自由框选；关闭：仅自由框选。",
-        |a| a.screenshot_hover_window,
-        |a, on| a.screenshot_hover_window = on,
-    );
-    let pin_clipboard_row = render_setting_switch_row(
-        app,
-        tokens,
-        dark,
-        window,
-        cx,
-        "pin-hotkey-clipboard-switch",
-        "贴图快捷键贴出剪贴板图片",
-        "开启：按贴图快捷键直接贴出剪贴板里的图片；关闭：进入框选后直接贴图。",
-        |a| a.pin_hotkey_clipboard,
-        |a, on| a.pin_hotkey_clipboard = on,
-    );
-    let toolbar_save = render_setting_switch_row(
-        app,
-        tokens,
-        dark,
-        window,
-        cx,
-        "screenshot-toolbar-save-switch",
-        "工具条：保存",
-        "停留在截图状态时显示保存按钮（Ctrl+S）。",
-        |a| a.screenshot_toolbar_save,
-        |a, on| a.screenshot_toolbar_save = on,
-    );
-    let toolbar_copy = render_setting_switch_row(
-        app,
-        tokens,
-        dark,
-        window,
-        cx,
-        "screenshot-toolbar-copy-switch",
-        "工具条：复制",
-        "停留在截图状态时显示复制按钮（Ctrl+C）。",
-        |a| a.screenshot_toolbar_copy,
-        |a, on| a.screenshot_toolbar_copy = on,
-    );
-    let toolbar_pin = render_setting_switch_row(
-        app,
-        tokens,
-        dark,
-        window,
-        cx,
-        "screenshot-toolbar-pin-switch",
-        "工具条：贴图",
-        "停留在截图状态时显示贴图按钮。",
-        |a| a.screenshot_toolbar_pin,
-        |a, on| a.screenshot_toolbar_pin = on,
-    );
-    let toolbar_ocr = render_setting_switch_row(
-        app,
-        tokens,
-        dark,
-        window,
-        cx,
-        "screenshot-toolbar-ocr-switch",
-        "工具条：OCR 识别",
-        "停留在截图状态时显示 OCR 识别按钮，识别后自动翻译。",
-        |a| a.screenshot_toolbar_ocr,
-        |a, on| a.screenshot_toolbar_ocr = on,
-    );
-    Card::outlined(tokens, dark)
+    let mut card = Card::outlined(tokens, dark)
         .px(px(14.))
         .pt(px(4.))
         .pb(px(10.))
@@ -974,15 +864,88 @@ fn render_screenshot_card(
                 .text_color(tokens.on_surface)
                 .child("截图与贴图"),
         )
-        .child(auto_save_row)
-        .child(save_dir_row)
-        .child(hover_row)
-        .child(pin_clipboard_row)
-        .child(toolbar_save)
-        .child(toolbar_copy)
-        .child(toolbar_pin)
-        .child(toolbar_ocr)
-        .into_any_element()
+        .child(master_row);
+    if app.screenshot_enabled {
+        let shot_row = render_hotkey_row(
+            app,
+            tokens,
+            window,
+            cx,
+            "screenshot-hotkey-recorder",
+            "截图快捷键",
+            HotkeySlot::Screenshot,
+        );
+        let pin_row = render_hotkey_row(
+            app,
+            tokens,
+            window,
+            cx,
+            "pin-hotkey-recorder",
+            "贴图快捷键",
+            HotkeySlot::Pin,
+        );
+        let pick_button = Button::new("pick-screenshot-dir")
+            .tonal()
+            .xs()
+            .label("选择目录")
+            .on_click(cx.listener(|this, _, window, cx| {
+                let initial = this.screenshot_save_dir_input.read(cx).value().to_string();
+                match ocri_platform::pick_folder_dialog(&initial) {
+                    Ok(path) => {
+                        this.screenshot_save_dir_input.update(cx, |s, cx| {
+                            s.set_value(path.clone(), window, cx);
+                        });
+                        this.apply_settings_now(cx);
+                        if this.config.string("screenshot_save_dir", "") == path {
+                            this.save_status = format!("截图保存目录已设为 {}", path);
+                        }
+                    }
+                    Err(e) => {
+                        if e != "已取消选择目录" {
+                            this.save_status = format!("选择目录失败：{e}");
+                        }
+                    }
+                }
+                cx.notify();
+            }))
+            .render(tokens, dark, window, cx);
+        let save_dir_row = v_flex()
+            .w_full()
+            .gap(px(4.))
+            .pt(px(2.))
+            .child(
+                div()
+                    .md3e_type(TypeToken::LabelSmall)
+                    .text_color(tokens.on_surface_variant)
+                    .child("截图保存目录（留空使用默认图片目录下的 Ocri 文件夹）"),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w(px(0.)).child(field(
+                        "screenshot-save-dir",
+                        &app.screenshot_save_dir_input,
+                        tokens,
+                        window,
+                        cx,
+                    )))
+                    .child(pick_button),
+            )
+            .into_any_element();
+        let hint = div()
+            .md3e_type(TypeToken::LabelSmall)
+            .text_color(tokens.on_surface_variant)
+            .child("截图：悬停窗口默认框选，单击截窗口，按住拖动自由框选，完成后直接保存，不弹窗、无工具条。贴图：同样框选，完成后直接贴在屏幕，可拖动，双击关闭。")
+            .into_any_element();
+        card = card
+            .child(shot_row)
+            .child(pin_row)
+            .child(save_dir_row)
+            .child(hint);
+    }
+    card.into_any_element()
 }
 
 fn render_general_tab(
