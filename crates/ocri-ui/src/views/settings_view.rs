@@ -1,4 +1,4 @@
-//! Settings center with 4 tabs: 翻译服务 / OCR 识别 / 设置 / 关于。
+//! Settings center with 3 tabs: 翻译服务 / OCR 识别 / 设置。
 
 use crate::components::button::{Button, ConnectedButtonGroup};
 use crate::components::card::Card;
@@ -918,6 +918,7 @@ fn render_general_tab(
     let auto_start = render_auto_start_card(app, tokens, dark, window, cx);
     let hotkey = render_hotkey_card(app, tokens, dark, window, cx);
     let screenshot = render_screenshot_card(app, tokens, dark, window, cx);
+    let about = render_about_card(app, tokens, dark, window, cx);
     v_flex()
         .w_full()
         .gap(px(10.))
@@ -926,6 +927,7 @@ fn render_general_tab(
         .child(auto_start)
         .child(hotkey)
         .child(screenshot)
+        .child(about)
         .into_any_element()
 }
 
@@ -2223,7 +2225,7 @@ fn about_link_row(
         .into_any_element()
 }
 
-fn render_about_tab(
+fn render_about_card(
     app: &mut TranslateApp,
     tokens: &ColorTokens,
     dark: bool,
@@ -2231,43 +2233,62 @@ fn render_about_tab(
     cx: &mut Context<TranslateApp>,
 ) -> AnyElement {
     let version = env!("CARGO_PKG_VERSION");
+    let open = app.about_open;
     let state = app.update_check.clone();
     let checking = matches!(state, UpdateCheckState::Checking);
 
-    let brand_card = Card::outlined(tokens, dark)
-        .px(px(14.))
-        .py(px(12.))
-        .gap(px(4.))
-        .child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .md3e_type(TypeToken::TitleLarge)
-                        .text_color(tokens.on_surface)
-                        .child("Ocri"),
-                )
-                .child(
-                    div()
-                        .px(px(8.))
-                        .py(px(3.))
-                        .rounded(px(999.))
-                        .bg(tokens.primary_container)
-                        .md3e_type(TypeToken::LabelSmall)
-                        .text_color(tokens.on_primary_container)
-                        .child(format!("v{}", version)),
-                ),
-        )
+    let chevron = Icon::new(if open {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronRight
+    })
+    .size(px(16.))
+    .text_color(tokens.on_surface_variant);
+
+    let header = h_flex()
+        .id("about-card-header")
+        .w_full()
+        .h(px(40.))
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .cursor_pointer()
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.about_open = !this.about_open;
+            if this.about_open && matches!(this.update_check, UpdateCheckState::Idle) {
+                this.check_for_updates(cx);
+            }
+            cx.notify();
+        }))
         .child(
             div()
-                .w_full()
-                .md3e_type(TypeToken::LabelSmall)
-                .text_color(tokens.on_surface_variant)
-                .child("截图 OCR 与翻译 · 纯原生 Rust + GPUI 桌面工具"),
+                .md3e_type(TypeToken::TitleSmall)
+                .text_color(tokens.on_surface)
+                .child("关于"),
+        )
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .md3e_type(TypeToken::LabelSmall)
+                        .text_color(tokens.on_surface_variant)
+                        .child(format!("v{}", version)),
+                )
+                .child(chevron),
         );
+
+    let mut card = Card::outlined(tokens, dark)
+        .px(px(14.))
+        .pt(px(2.))
+        .pb(px(10.))
+        .gap(px(6.))
+        .child(header);
+
+    if !open {
+        return card.into_any_element();
+    }
 
     let check_button = Button::new("update-check")
         .tonal()
@@ -2368,18 +2389,22 @@ fn render_about_tab(
         }
     };
 
-    let update_card = Card::outlined(tokens, dark)
-        .px(px(14.))
-        .pt(px(2.))
-        .pb(px(10.))
-        .gap(px(6.))
+    card = card
+        .child(
+            div()
+                .w_full()
+                .md3e_type(TypeToken::LabelSmall)
+                .text_color(tokens.on_surface_variant)
+                .child("Ocri · 截图 OCR 与翻译 · 纯原生 Rust + GPUI 桌面工具"),
+        )
+        .child(div().w_full().h(px(1.)).bg(tokens.outline_variant))
         .child(
             h_flex()
                 .w_full()
-                .h(px(40.))
                 .items_center()
                 .justify_between()
-                .gap(px(12.))
+                .gap(px(8.))
+                .pt(px(2.))
                 .child(
                     div()
                         .md3e_type(TypeToken::TitleSmall)
@@ -2395,21 +2420,8 @@ fn render_about_tab(
                 .text_color(tokens.on_surface_variant)
                 .child("通过 GitHub Release 检查最新正式版；检查到新版本后可前往 Release 页面下载安装。"),
         )
-        .child(status_block);
-
-    let links_card = Card::outlined(tokens, dark)
-        .px(px(14.))
-        .pt(px(2.))
-        .pb(px(8.))
-        .gap(px(2.))
-        .child(
-            h_flex().w_full().h(px(40.)).items_center().child(
-                div()
-                    .md3e_type(TypeToken::TitleSmall)
-                    .text_color(tokens.on_surface)
-                    .child("项目与链接"),
-            ),
-        )
+        .child(status_block)
+        .child(div().w_full().h(px(1.)).bg(tokens.outline_variant))
         .child(about_link_row(
             "about-link-repo",
             "GitHub 仓库",
@@ -2465,14 +2477,7 @@ fn render_about_tab(
             window,
             cx,
         ));
-
-    v_flex()
-        .w_full()
-        .gap(px(10.))
-        .child(brand_card)
-        .child(update_card)
-        .child(links_card)
-        .into_any_element()
+    card.into_any_element()
 }
 
 pub(crate) fn render(
@@ -2534,16 +2539,13 @@ pub(crate) fn render(
         if this.settings_tab != *idx {
             this.settings_tab = *idx;
             this.start_tab_transition();
-            if this.settings_tab == 3 && matches!(this.update_check, UpdateCheckState::Idle) {
-                this.check_for_updates(cx);
-            }
         }
         cx.notify();
     });
     let tabs = Tabs::new(
         "settings-tabs",
-        ["翻译服务", "OCR 识别", "设置", "关于"],
-        app.settings_tab.min(3),
+        ["翻译服务", "OCR 识别", "设置"],
+        app.settings_tab.min(2),
     )
     .on_select(move |idx, window, cx| tab_listener(&idx, window, cx))
     .render(&tokens, window, cx);
@@ -2552,7 +2554,6 @@ pub(crate) fn render(
         0 => render_translate_tab(app, &tokens, dark, window, cx),
         1 => render_ocr_tab(app, &tokens, dark, window, cx),
         2 => render_general_tab(app, &tokens, dark, window, cx),
-        3 => render_about_tab(app, &tokens, dark, window, cx),
         _ => render_translate_tab(app, &tokens, dark, window, cx),
     };
 

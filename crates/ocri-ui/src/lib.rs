@@ -808,6 +808,7 @@ pub(crate) struct TranslateApp {
     pub(crate) donate_open: bool,
     pub(crate) donate_tab: usize,
     pub(crate) update_check: update::UpdateCheckState,
+    pub(crate) about_open: bool,
     // OCR 流程
     ocr_busy: bool,
     recording_hotkey: bool,
@@ -1224,6 +1225,7 @@ impl TranslateApp {
             donate_open: false,
             donate_tab: 0,
             update_check: update::UpdateCheckState::Idle,
+            about_open: false,
             ocr_busy: false,
             recording_hotkey: false,
             hotkey_suspended: false,
