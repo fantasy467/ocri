@@ -1,4 +1,4 @@
-//! Settings center with 3 tabs: 设置 / OCR 识别 / 翻译服务。
+//! Settings center with 4 tabs: 翻译服务 / OCR 识别 / 设置 / 关于。
 
 use crate::components::button::{Button, ConnectedButtonGroup};
 use crate::components::card::Card;
@@ -10,6 +10,9 @@ use crate::components::text_field::{HotkeyRecorder, TextField};
 use crate::theme::input_mode;
 use crate::theme::tokens::{
     ColorTokens, PaletteDef, ShapeScale, Spacing, StyledTypeExt, TypeToken, PALETTES,
+};
+use crate::update::{
+    UpdateCheckState, ATTRIBUTION_URL, ISSUES_URL, LICENSE_URL, RELEASES_URL, REPO_URL,
 };
 use crate::{HotkeyCapture, HotkeySlot, OcrEntry, ServiceTestState, TranslateApp, TranslateEntry};
 use gpui_kit::assets::IconName;
@@ -2175,6 +2178,303 @@ fn render_donate_modal(
         .into_any_element()
 }
 
+fn about_link_row(
+    id: &str,
+    title: &str,
+    desc: &str,
+    button_label: &str,
+    url: &'static str,
+    tokens: &ColorTokens,
+    dark: bool,
+    window: &mut Window,
+    cx: &mut Context<TranslateApp>,
+) -> AnyElement {
+    let button = Button::new(SharedString::from(id.to_string()))
+        .tonal()
+        .xs()
+        .label(button_label.to_string())
+        .on_click(move |_, _, cx| cx.open_url(url))
+        .render(tokens, dark, window, cx);
+    h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .py(px(6.))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w(px(0.))
+                .gap(px(2.))
+                .child(
+                    div()
+                        .md3e_type(TypeToken::TitleSmall)
+                        .text_color(tokens.on_surface)
+                        .child(title.to_string()),
+                )
+                .child(
+                    div()
+                        .md3e_type(TypeToken::LabelSmall)
+                        .text_color(tokens.on_surface_variant)
+                        .child(desc.to_string()),
+                ),
+        )
+        .child(button)
+        .into_any_element()
+}
+
+fn render_about_tab(
+    app: &mut TranslateApp,
+    tokens: &ColorTokens,
+    dark: bool,
+    window: &mut Window,
+    cx: &mut Context<TranslateApp>,
+) -> AnyElement {
+    let version = env!("CARGO_PKG_VERSION");
+    let state = app.update_check.clone();
+    let checking = matches!(state, UpdateCheckState::Checking);
+
+    let brand_card = Card::outlined(tokens, dark)
+        .px(px(14.))
+        .py(px(12.))
+        .gap(px(4.))
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .md3e_type(TypeToken::TitleLarge)
+                        .text_color(tokens.on_surface)
+                        .child("Ocri"),
+                )
+                .child(
+                    div()
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(999.))
+                        .bg(tokens.primary_container)
+                        .md3e_type(TypeToken::LabelSmall)
+                        .text_color(tokens.on_primary_container)
+                        .child(format!("v{}", version)),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .md3e_type(TypeToken::LabelSmall)
+                .text_color(tokens.on_surface_variant)
+                .child("截图 OCR 与翻译 · 纯原生 Rust + GPUI 桌面工具"),
+        );
+
+    let check_button = Button::new("update-check")
+        .tonal()
+        .xs()
+        .label(if checking {
+            "检查中…"
+        } else {
+            "检查更新"
+        })
+        .disabled(checking)
+        .on_click(cx.listener(|this, _, _, cx| this.check_for_updates(cx)))
+        .render(tokens, dark, window, cx);
+
+    let status_block: AnyElement = match &state {
+        UpdateCheckState::Idle => div()
+            .w_full()
+            .md3e_type(TypeToken::LabelSmall)
+            .text_color(tokens.on_surface_variant)
+            .child("点击「检查更新」查看 GitHub 上是否有新的正式版。")
+            .into_any_element(),
+        UpdateCheckState::Checking => div()
+            .w_full()
+            .md3e_type(TypeToken::LabelSmall)
+            .text_color(tokens.on_surface_variant)
+            .child("正在从 GitHub 获取最新正式版信息…")
+            .into_any_element(),
+        UpdateCheckState::UpToDate { version: latest } => div()
+            .w_full()
+            .md3e_type(TypeToken::LabelMedium)
+            .text_color(tokens.primary)
+            .child(format!("已是最新版本（v{}，远端 v{}）", version, latest))
+            .into_any_element(),
+        UpdateCheckState::Failed(msg) => div()
+            .w_full()
+            .md3e_type(TypeToken::LabelSmall)
+            .text_color(tokens.error)
+            .child(format!("检查失败：{}", msg))
+            .into_any_element(),
+        UpdateCheckState::Available(info) => {
+            let release_url = info.html_url.clone();
+            let open_btn = Button::new("update-open-release")
+                .filled()
+                .xs()
+                .label("打开 Release 页面")
+                .on_click(move |_, _, cx| cx.open_url(&release_url))
+                .render(tokens, dark, window, cx);
+            let date_text = if info.published_at.is_empty() {
+                String::new()
+            } else {
+                format!("发布于 {}", info.published_at)
+            };
+            v_flex()
+                .w_full()
+                .gap(px(6.))
+                .p(px(10.))
+                .rounded(px(10.))
+                .bg(tokens.surface_container_low)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .md3e_type(TypeToken::TitleSmall)
+                                .text_color(tokens.primary)
+                                .child(format!("发现新版本 v{}", info.version)),
+                        )
+                        .when(!date_text.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .md3e_type(TypeToken::LabelSmall)
+                                    .text_color(tokens.on_surface_variant)
+                                    .child(date_text.clone()),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .md3e_type(TypeToken::LabelSmall)
+                        .text_color(tokens.on_surface_variant)
+                        .child("更新说明"),
+                )
+                .child(
+                    div()
+                        .id("update-notes-scroll")
+                        .w_full()
+                        .max_h(px(180.))
+                        .overflow_y_scroll()
+                        .md3e_type(TypeToken::LabelSmall)
+                        .text_color(tokens.on_surface)
+                        .child(info.notes.clone()),
+                )
+                .child(h_flex().w_full().justify_end().gap(px(6.)).child(open_btn))
+                .into_any_element()
+        }
+    };
+
+    let update_card = Card::outlined(tokens, dark)
+        .px(px(14.))
+        .pt(px(2.))
+        .pb(px(10.))
+        .gap(px(6.))
+        .child(
+            h_flex()
+                .w_full()
+                .h(px(40.))
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .md3e_type(TypeToken::TitleSmall)
+                        .text_color(tokens.on_surface)
+                        .child("检查更新"),
+                )
+                .child(check_button),
+        )
+        .child(
+            div()
+                .w_full()
+                .md3e_type(TypeToken::LabelSmall)
+                .text_color(tokens.on_surface_variant)
+                .child("通过 GitHub Release 检查最新正式版；检查到新版本后可前往 Release 页面下载安装。"),
+        )
+        .child(status_block);
+
+    let links_card = Card::outlined(tokens, dark)
+        .px(px(14.))
+        .pt(px(2.))
+        .pb(px(8.))
+        .gap(px(2.))
+        .child(
+            h_flex().w_full().h(px(40.)).items_center().child(
+                div()
+                    .md3e_type(TypeToken::TitleSmall)
+                    .text_color(tokens.on_surface)
+                    .child("项目与链接"),
+            ),
+        )
+        .child(about_link_row(
+            "about-link-repo",
+            "GitHub 仓库",
+            "fantasy467/ocri",
+            "打开仓库",
+            REPO_URL,
+            tokens,
+            dark,
+            window,
+            cx,
+        ))
+        .child(about_link_row(
+            "about-link-releases",
+            "Release 页面",
+            "查看所有版本和安装包",
+            "打开 Releases",
+            RELEASES_URL,
+            tokens,
+            dark,
+            window,
+            cx,
+        ))
+        .child(about_link_row(
+            "about-link-issues",
+            "问题反馈",
+            "提交 Issue 或功能建议",
+            "打开 Issues",
+            ISSUES_URL,
+            tokens,
+            dark,
+            window,
+            cx,
+        ))
+        .child(about_link_row(
+            "about-link-license",
+            "开源许可",
+            "GPL-3.0-only",
+            "查看许可证",
+            LICENSE_URL,
+            tokens,
+            dark,
+            window,
+            cx,
+        ))
+        .child(about_link_row(
+            "about-link-attribution",
+            "第三方组件说明",
+            "致谢与开源组件清单",
+            "查看致谢",
+            ATTRIBUTION_URL,
+            tokens,
+            dark,
+            window,
+            cx,
+        ));
+
+    v_flex()
+        .w_full()
+        .gap(px(10.))
+        .child(brand_card)
+        .child(update_card)
+        .child(links_card)
+        .into_any_element()
+}
+
 pub(crate) fn render(
     app: &mut TranslateApp,
     window: &mut Window,
@@ -2234,13 +2534,16 @@ pub(crate) fn render(
         if this.settings_tab != *idx {
             this.settings_tab = *idx;
             this.start_tab_transition();
+            if this.settings_tab == 3 && matches!(this.update_check, UpdateCheckState::Idle) {
+                this.check_for_updates(cx);
+            }
         }
         cx.notify();
     });
     let tabs = Tabs::new(
         "settings-tabs",
-        ["翻译服务", "OCR 识别", "设置"],
-        app.settings_tab.min(2),
+        ["翻译服务", "OCR 识别", "设置", "关于"],
+        app.settings_tab.min(3),
     )
     .on_select(move |idx, window, cx| tab_listener(&idx, window, cx))
     .render(&tokens, window, cx);
@@ -2249,6 +2552,7 @@ pub(crate) fn render(
         0 => render_translate_tab(app, &tokens, dark, window, cx),
         1 => render_ocr_tab(app, &tokens, dark, window, cx),
         2 => render_general_tab(app, &tokens, dark, window, cx),
+        3 => render_about_tab(app, &tokens, dark, window, cx),
         _ => render_translate_tab(app, &tokens, dark, window, cx),
     };
 

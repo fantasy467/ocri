@@ -3,6 +3,7 @@ mod fonts;
 mod gallery;
 mod gpui_font;
 pub mod theme;
+mod update;
 mod views;
 
 use crate::components::lang_select::LangMenuFrame;
@@ -806,6 +807,7 @@ pub(crate) struct TranslateApp {
     pub(crate) pressed_switch: Option<String>,
     pub(crate) donate_open: bool,
     pub(crate) donate_tab: usize,
+    pub(crate) update_check: update::UpdateCheckState,
     // OCR 流程
     ocr_busy: bool,
     recording_hotkey: bool,
@@ -1221,6 +1223,7 @@ impl TranslateApp {
             pressed_switch: None,
             donate_open: false,
             donate_tab: 0,
+            update_check: update::UpdateCheckState::Idle,
             ocr_busy: false,
             recording_hotkey: false,
             hotkey_suspended: false,
@@ -2502,6 +2505,43 @@ impl TranslateApp {
             true
         });
         frames
+    }
+
+    /// 检查 GitHub 最新正式版；结果只用于展示提示和跳转 Release 页面，不自动下载安装。
+    pub(crate) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.update_check, update::UpdateCheckState::Checking) {
+            return;
+        }
+        self.update_check = update::UpdateCheckState::Checking;
+        cx.notify();
+        let client = self.client.clone();
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        cx.spawn(async move |this, cx| {
+            let state = cx
+                .background_executor()
+                .spawn(async move {
+                    let res =
+                        ui_runtime().block_on(update::fetch_latest_release(&client, &current));
+                    match res {
+                        Ok(info) => {
+                            if update::version_is_newer(&info.version, &current) {
+                                update::UpdateCheckState::Available(info)
+                            } else {
+                                update::UpdateCheckState::UpToDate {
+                                    version: info.version,
+                                }
+                            }
+                        }
+                        Err(err) => update::UpdateCheckState::Failed(err),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.update_check = state;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn start_tab_transition(&mut self) {

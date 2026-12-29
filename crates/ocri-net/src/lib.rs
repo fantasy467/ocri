@@ -365,6 +365,26 @@ impl HttpClient {
         r.json()
     }
 
+    pub async fn get_json_with_timeout(
+        &self,
+        url: &str,
+        headers: &[(&str, String)],
+        query: &[(&str, String)],
+        timeout: Duration,
+    ) -> Result<Value, NetError> {
+        let r = self
+            .send(
+                reqwest::Method::GET,
+                url,
+                headers,
+                query,
+                None,
+                Some(timeout),
+            )
+            .await?;
+        r.json()
+    }
+
     pub async fn post_json(
         &self,
         url: &str,
