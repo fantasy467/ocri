@@ -39,6 +39,8 @@ pub const TRANSLATE_CHOICES: &[(&str, &str)] = &[
 pub const DEFAULT_HOTKEY: &str = "Alt+Shift+O";
 pub const DEFAULT_SCREENSHOT_HOTKEY: &str = "Alt+Shift+S";
 pub const DEFAULT_PIN_HOTKEY: &str = "Alt+Shift+P";
+pub const DEFAULT_INPUT_TRANSLATE_HOTKEY: &str = "Alt+Shift+T";
+pub const DEFAULT_SELECTION_TRANSLATE_HOTKEY: &str = "Alt+Shift+D";
 
 fn cfg_str(config: &Config, key: &str, field: &str, default: &str) -> String {
     config
@@ -121,7 +123,10 @@ pub struct SettingsForm {
     pub screenshot_enabled: bool,
     pub screenshot_hotkey: String,
     pub pin_hotkey: String,
+    pub input_translate_hotkey: String,
+    pub selection_translate_hotkey: String,
     pub screenshot_save_dir: String,
+    pub screenshot_save_to_file: bool,
 }
 
 fn json_str(v: &serde_json::Value, key: &str, default: &str) -> String {
@@ -280,7 +285,14 @@ impl SettingsForm {
             screenshot_enabled: config.bool("screenshot_enabled", false),
             screenshot_hotkey: config.string("screenshot_hotkey", DEFAULT_SCREENSHOT_HOTKEY),
             pin_hotkey: config.string("pin_hotkey", DEFAULT_PIN_HOTKEY),
+            input_translate_hotkey: config
+                .string("input_translate_hotkey", DEFAULT_INPUT_TRANSLATE_HOTKEY),
+            selection_translate_hotkey: config.string(
+                "selection_translate_hotkey",
+                DEFAULT_SELECTION_TRANSLATE_HOTKEY,
+            ),
             screenshot_save_dir: config.string("screenshot_save_dir", ""),
+            screenshot_save_to_file: config.bool("screenshot_save_to_file", false),
         }
     }
 
@@ -528,10 +540,31 @@ impl SettingsForm {
             pin_hotkey
         };
         config.set("pin_hotkey", json!(pin_hotkey));
+        let input_translate_hotkey = self.input_translate_hotkey.trim();
+        let input_translate_hotkey = if input_translate_hotkey.is_empty() {
+            DEFAULT_INPUT_TRANSLATE_HOTKEY
+        } else {
+            input_translate_hotkey
+        };
+        config.set("input_translate_hotkey", json!(input_translate_hotkey));
+        let selection_translate_hotkey = self.selection_translate_hotkey.trim();
+        let selection_translate_hotkey = if selection_translate_hotkey.is_empty() {
+            DEFAULT_SELECTION_TRANSLATE_HOTKEY
+        } else {
+            selection_translate_hotkey
+        };
+        config.set(
+            "selection_translate_hotkey",
+            json!(selection_translate_hotkey),
+        );
         config.set("screenshot_enabled", json!(self.screenshot_enabled));
         config.set(
             "screenshot_save_dir",
             json!(self.screenshot_save_dir.trim()),
+        );
+        config.set(
+            "screenshot_save_to_file",
+            json!(self.screenshot_save_to_file),
         );
 
         SaveReport {
@@ -655,6 +688,17 @@ mod tests {
             DEFAULT_SCREENSHOT_HOTKEY
         );
         assert_eq!(config.string("pin_hotkey", ""), DEFAULT_PIN_HOTKEY);
+        form.input_translate_hotkey = " ".into();
+        form.selection_translate_hotkey = " ".into();
+        form.apply(&config);
+        assert_eq!(
+            config.string("input_translate_hotkey", ""),
+            DEFAULT_INPUT_TRANSLATE_HOTKEY
+        );
+        assert_eq!(
+            config.string("selection_translate_hotkey", ""),
+            DEFAULT_SELECTION_TRANSLATE_HOTKEY
+        );
     }
 
     #[test]
@@ -666,11 +710,17 @@ mod tests {
         form.screenshot_hotkey = "Alt+Shift+X".into();
         form.pin_hotkey = "Alt+Shift+V".into();
         form.screenshot_save_dir = "D:\\Shots".into();
+        form.input_translate_hotkey = "Alt+Shift+I".into();
+        form.selection_translate_hotkey = "Alt+Shift+K".into();
+        form.screenshot_save_to_file = true;
         form.apply(&config);
         let loaded = SettingsForm::from_config(&config);
         assert_eq!(form, loaded);
         assert!(loaded.screenshot_enabled);
+        assert!(loaded.screenshot_save_to_file);
         assert_eq!(loaded.screenshot_save_dir, "D:\\Shots");
+        assert_eq!(loaded.input_translate_hotkey, "Alt+Shift+I");
+        assert_eq!(loaded.selection_translate_hotkey, "Alt+Shift+K");
     }
 
     #[test]

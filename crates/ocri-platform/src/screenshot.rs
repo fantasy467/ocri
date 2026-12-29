@@ -987,12 +987,13 @@ fn complete_selection(rel_rect: (i32, i32, i32, i32)) {
             ch,
             s.options.mode,
             s.options.save_dir.clone(),
+            s.options.save_to_file,
             s.vx + l,
             s.vy + t,
         ))
     })
     .flatten();
-    let Some((crop, cw, ch, mode, save_dir, screen_x, screen_y)) = prepared else {
+    let Some((crop, cw, ch, mode, save_dir, save_to_file, screen_x, screen_y)) = prepared else {
         return;
     };
     let png = match encode_png(&crop, cw as u32, ch as u32) {
@@ -1009,19 +1010,37 @@ fn complete_selection(rel_rect: (i32, i32, i32, i32)) {
             x: screen_x,
             y: screen_y,
         })),
-        ScreenshotMode::Screenshot => match save_png_to_dir(&save_dir, &png) {
-            Ok(path) => {
-                let clipboard_ok = match copy_rgba_to_clipboard(&crop, cw, ch, &png) {
-                    Ok(()) => true,
+        ScreenshotMode::Screenshot => {
+            if save_to_file {
+                match save_png_to_dir(&save_dir, &png) {
+                    Ok(path) => {
+                        let clipboard_ok = match copy_rgba_to_clipboard(&crop, cw, ch, &png) {
+                            Ok(()) => true,
+                            Err(e) => {
+                                log::warn!("截图复制到剪贴板失败：{}", e);
+                                false
+                            }
+                        };
+                        end_capture(Ok(ScreenshotOutcome::Saved { path, clipboard_ok }))
+                    }
+                    Err(e) => end_capture(Err(e)),
+                }
+            } else {
+                match copy_rgba_to_clipboard(&crop, cw, ch, &png) {
+                    Ok(()) => end_capture(Ok(ScreenshotOutcome::Copied {
+                        ok: true,
+                        error: None,
+                    })),
                     Err(e) => {
                         log::warn!("截图复制到剪贴板失败：{}", e);
-                        false
+                        end_capture(Ok(ScreenshotOutcome::Copied {
+                            ok: false,
+                            error: Some(e),
+                        }))
                     }
-                };
-                end_capture(Ok(ScreenshotOutcome::Saved { path, clipboard_ok }))
+                }
             }
-            Err(e) => end_capture(Err(e)),
-        },
+        }
     }
 }
 

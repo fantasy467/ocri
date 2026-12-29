@@ -3,6 +3,8 @@
 
 #[cfg(windows)]
 mod screenshot;
+#[cfg(windows)]
+mod selection;
 mod theme_icon;
 pub mod tts;
 
@@ -27,6 +29,8 @@ pub enum ScreenshotMode {
 pub struct ScreenshotOptions {
     pub mode: ScreenshotMode,
     pub save_dir: String,
+    /// 普通截图完成后是否同时把 PNG 写入 `save_dir`；false 表示只复制到剪贴板。
+    pub save_to_file: bool,
     /// 选区高亮边框颜色（0xRRGGBB）。
     pub accent: u32,
 }
@@ -36,6 +40,7 @@ impl Default for ScreenshotOptions {
         Self {
             mode: ScreenshotMode::Screenshot,
             save_dir: String::new(),
+            save_to_file: false,
             accent: 0x3A6FB0,
         }
     }
@@ -45,9 +50,24 @@ impl Default for ScreenshotOptions {
 #[derive(Clone, Debug)]
 pub enum ScreenshotOutcome {
     Cancelled,
-    Saved { path: String, clipboard_ok: bool },
-    Ocr { png: Vec<u8> },
-    Pin { png: Vec<u8>, x: i32, y: i32 },
+    /// 截取截图并保存到目录，同时复制到剪贴板。
+    Saved {
+        path: String,
+        clipboard_ok: bool,
+    },
+    /// 仅复制到剪贴板，不写入文件。
+    Copied {
+        ok: bool,
+        error: Option<String>,
+    },
+    Ocr {
+        png: Vec<u8>,
+    },
+    Pin {
+        png: Vec<u8>,
+        x: i32,
+        y: i32,
+    },
 }
 
 /// 默认截图保存目录：图片/Ocri，无法获取图片目录时退到配置目录或临时目录。
@@ -110,19 +130,39 @@ pub fn create_pin_from_png(png: Vec<u8>, x: Option<i32>, y: Option<i32>) -> Resu
     }
 }
 
-/// 注册三个全局快捷键（OCR 识屏 / 截图 / 贴图），分别触发独立回调。
-pub fn start_hotkey_listeners<F1, F2, F3>(
+/// 划词翻译：读取前台应用当前选中的文本。
+/// Windows 下模拟 Ctrl+C 读取剪贴板，读取后尽量恢复原有纯文本剪贴板内容。
+pub fn capture_selected_text() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        selection::capture_selected_text()
+    }
+    #[cfg(not(windows))]
+    {
+        Err("划词翻译仅支持 Windows".into())
+    }
+}
+
+/// 注册五个全局快捷键（OCR 识屏 / 截图 / 贴图 / 划词翻译 / 输入翻译），分别触发独立回调。
+#[allow(clippy::too_many_arguments)]
+pub fn start_hotkey_listeners<F1, F2, F3, F4, F5>(
     ocr_hotkey: &str,
     on_ocr: F1,
     screenshot_hotkey: &str,
     on_screenshot: F2,
     pin_hotkey: &str,
     on_pin: F3,
+    selection_hotkey: &str,
+    on_selection_translate: F4,
+    input_hotkey: &str,
+    on_input_translate: F5,
 ) -> Result<(), String>
 where
     F1: Fn() + Send + 'static,
     F2: Fn() + Send + 'static,
     F3: Fn() + Send + 'static,
+    F4: Fn() + Send + 'static,
+    F5: Fn() + Send + 'static,
 {
     #[cfg(windows)]
     {
@@ -133,6 +173,10 @@ where
             on_screenshot,
             pin_hotkey,
             on_pin,
+            selection_hotkey,
+            on_selection_translate,
+            input_hotkey,
+            on_input_translate,
         )
     }
     #[cfg(not(windows))]
@@ -144,24 +188,42 @@ where
             on_screenshot,
             pin_hotkey,
             on_pin,
+            selection_hotkey,
+            on_selection_translate,
+            input_hotkey,
+            on_input_translate,
         );
         Err("全局快捷键仅支持 Windows".into())
     }
 }
 
-/// 运行中更新三个全局快捷键；任意一个注册失败会整体回滚并返回错误。
+/// 运行中更新五个全局快捷键；任意一个注册失败会整体回滚并返回错误。
 pub fn update_hotkeys(
     ocr_hotkey: &str,
     screenshot_hotkey: &str,
     pin_hotkey: &str,
+    selection_hotkey: &str,
+    input_hotkey: &str,
 ) -> Result<(), String> {
     #[cfg(windows)]
     {
-        windows_impl::update_hotkeys(ocr_hotkey, screenshot_hotkey, pin_hotkey)
+        windows_impl::update_hotkeys(
+            ocr_hotkey,
+            screenshot_hotkey,
+            pin_hotkey,
+            selection_hotkey,
+            input_hotkey,
+        )
     }
     #[cfg(not(windows))]
     {
-        let _ = (ocr_hotkey, screenshot_hotkey, pin_hotkey);
+        let _ = (
+            ocr_hotkey,
+            screenshot_hotkey,
+            pin_hotkey,
+            selection_hotkey,
+            input_hotkey,
+        );
         Err("全局快捷键仅支持 Windows".into())
     }
 }
@@ -922,8 +984,8 @@ mod windows_impl {
         (mods, vk)
     }
 
-    const HOTKEY_SLOTS: usize = 3;
-    const HOTKEY_IDS: [i32; HOTKEY_SLOTS] = [1, 2, 3];
+    const HOTKEY_SLOTS: usize = 5;
+    const HOTKEY_IDS: [i32; HOTKEY_SLOTS] = [1, 2, 3, 4, 5];
 
     #[derive(Clone)]
     struct HotkeySlotState {
@@ -985,25 +1047,39 @@ mod windows_impl {
             .map_err(|_| "快捷键操作超时".to_string())?
     }
 
-    pub fn start_hotkey_listeners<F1, F2, F3>(
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_hotkey_listeners<F1, F2, F3, F4, F5>(
         ocr_hotkey: &str,
         on_ocr: F1,
         screenshot_hotkey: &str,
         on_screenshot: F2,
         pin_hotkey: &str,
         on_pin: F3,
+        selection_hotkey: &str,
+        on_selection_translate: F4,
+        input_hotkey: &str,
+        on_input_translate: F5,
     ) -> Result<(), String>
     where
         F1: Fn() + Send + 'static,
         F2: Fn() + Send + 'static,
         F3: Fn() + Send + 'static,
+        F4: Fn() + Send + 'static,
+        F5: Fn() + Send + 'static,
     {
-        let callbacks: [Box<dyn Fn() + Send>; HOTKEY_SLOTS] =
-            [Box::new(on_ocr), Box::new(on_screenshot), Box::new(on_pin)];
+        let callbacks: [Box<dyn Fn() + Send>; HOTKEY_SLOTS] = [
+            Box::new(on_ocr),
+            Box::new(on_screenshot),
+            Box::new(on_pin),
+            Box::new(on_selection_translate),
+            Box::new(on_input_translate),
+        ];
         let initial = [
             ocr_hotkey.to_string(),
             screenshot_hotkey.to_string(),
             pin_hotkey.to_string(),
+            selection_hotkey.to_string(),
+            input_hotkey.to_string(),
         ];
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<HotkeyCmd>();
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
@@ -1011,11 +1087,8 @@ mod windows_impl {
             .name("ocri-hotkey".into())
             .stack_size(512 * 1024)
             .spawn(move || unsafe {
-                let mut slots: [HotkeySlotState; HOTKEY_SLOTS] = [
-                    HotkeySlotState::new(&initial[0]),
-                    HotkeySlotState::new(&initial[1]),
-                    HotkeySlotState::new(&initial[2]),
-                ];
+                let mut slots: [HotkeySlotState; HOTKEY_SLOTS] =
+                    std::array::from_fn(|i| HotkeySlotState::new(&initial[i]));
                 let mut errors: Vec<String> = Vec::new();
                 for i in 0..HOTKEY_SLOTS {
                     if let Some(key) = slots[i].current {
@@ -1040,9 +1113,7 @@ mod windows_impl {
                     while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                         if msg.message == WM_HOTKEY {
                             match msg.wParam as i32 {
-                                1 => callbacks[0](),
-                                2 => callbacks[1](),
-                                3 => callbacks[2](),
+                                id @ 1..=5 => callbacks[(id - 1) as usize](),
                                 _ => {}
                             }
                         } else {
@@ -1169,11 +1240,15 @@ mod windows_impl {
         ocr_hotkey: &str,
         screenshot_hotkey: &str,
         pin_hotkey: &str,
+        selection_hotkey: &str,
+        input_hotkey: &str,
     ) -> Result<(), String> {
         let specs = [
             ocr_hotkey.to_string(),
             screenshot_hotkey.to_string(),
             pin_hotkey.to_string(),
+            selection_hotkey.to_string(),
+            input_hotkey.to_string(),
         ];
         send_hotkey_cmd(move |ack| HotkeyCmd::Set { specs, ack })
     }

@@ -722,6 +722,8 @@ fn render_hotkey_row(
         HotkeySlot::Ocr => app.hotkey_text.as_str(),
         HotkeySlot::Screenshot => app.screenshot_hotkey_text.as_str(),
         HotkeySlot::Pin => app.pin_hotkey_text.as_str(),
+        HotkeySlot::SelectionTranslate => app.selection_translate_hotkey_text.as_str(),
+        HotkeySlot::InputTranslate => app.input_translate_hotkey_text.as_str(),
     };
     let recorder_text = if active { "按快捷键…" } else { value };
     let recorder = HotkeyRecorder::new(id, recorder_text.to_string(), active, mono_font)
@@ -777,9 +779,37 @@ fn render_hotkey_card(
         "OCR 识屏快捷键",
         HotkeySlot::Ocr,
     );
+    let input_translate_row = render_hotkey_row(
+        app,
+        tokens,
+        window,
+        cx,
+        "input-translate-hotkey-recorder",
+        "输入翻译快捷键",
+        HotkeySlot::InputTranslate,
+    );
+    let selection_translate_row = render_hotkey_row(
+        app,
+        tokens,
+        window,
+        cx,
+        "selection-translate-hotkey-recorder",
+        "划词翻译快捷键",
+        HotkeySlot::SelectionTranslate,
+    );
+    let hint = div()
+        .w_full()
+        .pb(px(8.))
+        .md3e_type(TypeToken::LabelSmall)
+        .text_color(tokens.on_surface_variant)
+        .child("输入翻译：呼出主窗口并聚焦输入框。划词翻译：先选中文字再按快捷键，自动复制并翻译（会临时使用剪贴板，读取后尽量恢复原文本）；管理员窗口、终端或游戏可能不支持。")
+        .into_any_element();
     Card::outlined(tokens, dark)
         .px(px(14.))
         .child(ocr_row)
+        .child(input_translate_row)
+        .child(selection_translate_row)
+        .child(hint)
         .into_any_element()
 }
 
@@ -842,6 +872,53 @@ fn render_screenshot_card(
             "贴图快捷键",
             HotkeySlot::Pin,
         );
+        let save_file_pressed =
+            app.pressed_switch.as_deref() == Some("screenshot-save-file-switch");
+        let save_file_switch =
+            Switch::new("screenshot-save-file-switch", app.screenshot_save_to_file)
+                .pressed(save_file_pressed)
+                .on_mouse_down(cx.listener(|this, _, _, cx| {
+                    this.pressed_switch = Some("screenshot-save-file-switch".to_string());
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.screenshot_save_to_file = !this.screenshot_save_to_file;
+                    let on = this.screenshot_save_to_file;
+                    this.apply_settings_now(cx);
+                    this.save_status = if on {
+                        "截图将同时保存到文件夹并复制到剪贴板".to_string()
+                    } else {
+                        "截图将仅复制到剪贴板，不保存文件".to_string()
+                    };
+                    cx.notify();
+                }))
+                .render(tokens, window, cx);
+        let save_file_row = h_flex()
+            .w_full()
+            .min_h(px(42.))
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .md3e_type(TypeToken::TitleSmall)
+                            .text_color(tokens.on_surface)
+                            .child("同时保存截图到文件夹"),
+                    )
+                    .child(
+                        div()
+                            .md3e_type(TypeToken::LabelSmall)
+                            .text_color(tokens.on_surface_variant)
+                            .child("关闭时截图只复制到剪贴板，不写入文件"),
+                    ),
+            )
+            .child(save_file_switch)
+            .into_any_element();
         let pick_button = Button::new("pick-screenshot-dir")
             .tonal()
             .xs()
@@ -892,16 +969,20 @@ fn render_screenshot_card(
                     .child(pick_button),
             )
             .into_any_element();
+        card = card.child(shot_row).child(pin_row).child(save_file_row);
+        if app.screenshot_save_to_file {
+            card = card.child(save_dir_row);
+        }
         let hint = div()
             .md3e_type(TypeToken::LabelSmall)
             .text_color(tokens.on_surface_variant)
-            .child("截图：悬停窗口默认框选，单击截窗口，按住拖动自由框选，完成后直接保存并复制到剪贴板，不弹窗、无工具条。贴图：同样框选，完成后直接贴在屏幕，可拖动，双击关闭。")
+            .child(if app.screenshot_save_to_file {
+                "截图：悬停窗口默认框选，单击截窗口，按住拖动自由框选，完成后复制到剪贴板并保存到上方文件夹，不弹窗、无工具条。贴图：同样框选，完成后直接贴在屏幕，可拖动，双击关闭。"
+            } else {
+                "截图：悬停窗口默认框选，单击截窗口，按住拖动自由框选，完成后直接复制到剪贴板、不保存文件，不弹窗、无工具条；需要留档时可开启上方「同时保存截图到文件夹」。贴图：同样框选，完成后直接贴在屏幕，可拖动，双击关闭。"
+            })
             .into_any_element();
-        card = card
-            .child(shot_row)
-            .child(pin_row)
-            .child(save_dir_row)
-            .child(hint);
+        card = card.child(hint);
     }
     card.into_any_element()
 }
@@ -2659,6 +2740,12 @@ pub(crate) fn render(
                         HotkeySlot::Ocr => this.hotkey_text = spec.clone(),
                         HotkeySlot::Screenshot => this.screenshot_hotkey_text = spec.clone(),
                         HotkeySlot::Pin => this.pin_hotkey_text = spec.clone(),
+                        HotkeySlot::SelectionTranslate => {
+                            this.selection_translate_hotkey_text = spec.clone()
+                        }
+                        HotkeySlot::InputTranslate => {
+                            this.input_translate_hotkey_text = spec.clone()
+                        }
                     }
                     this.apply_settings_now(cx);
                     let (key, default) = match slot {
@@ -2667,6 +2754,14 @@ pub(crate) fn render(
                             ("screenshot_hotkey", ocri_engine::DEFAULT_SCREENSHOT_HOTKEY)
                         }
                         HotkeySlot::Pin => ("pin_hotkey", ocri_engine::DEFAULT_PIN_HOTKEY),
+                        HotkeySlot::SelectionTranslate => (
+                            "selection_translate_hotkey",
+                            ocri_engine::DEFAULT_SELECTION_TRANSLATE_HOTKEY,
+                        ),
+                        HotkeySlot::InputTranslate => (
+                            "input_translate_hotkey",
+                            ocri_engine::DEFAULT_INPUT_TRANSLATE_HOTKEY,
+                        ),
                     };
                     if this.config.string(key, default) == spec {
                         this.save_status = format!("快捷键已切换为 {} 并立即生效", spec);

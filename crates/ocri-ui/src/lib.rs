@@ -14,8 +14,8 @@ use gpui_kit::*;
 use ocri_core::{Config, TranslateData};
 use ocri_engine::{
     client_from_config, idle_cards, recognize_chain, translate_one, CustomOcrForm,
-    CustomTranslateForm, HttpClient, SettingsForm, DEFAULT_HOTKEY, DEFAULT_PIN_HOTKEY,
-    DEFAULT_SCREENSHOT_HOTKEY,
+    CustomTranslateForm, HttpClient, SettingsForm, DEFAULT_HOTKEY, DEFAULT_INPUT_TRANSLATE_HOTKEY,
+    DEFAULT_PIN_HOTKEY, DEFAULT_SCREENSHOT_HOTKEY, DEFAULT_SELECTION_TRANSLATE_HOTKEY,
 };
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -513,6 +513,8 @@ pub(crate) enum HotkeySlot {
     Ocr,
     Screenshot,
     Pin,
+    SelectionTranslate,
+    InputTranslate,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -527,6 +529,8 @@ enum UiEvent {
         origin: CaptureOrigin,
         result: Result<ocri_platform::ScreenshotOutcome, String>,
     },
+    InputTranslate,
+    TranslateSelection(Result<String, String>),
 }
 
 fn hsla_to_rgb_u32(color: Hsla) -> u32 {
@@ -557,6 +561,7 @@ fn build_screenshot_options(
     ocri_platform::ScreenshotOptions {
         mode,
         save_dir: config.string("screenshot_save_dir", ""),
+        save_to_file: config.bool("screenshot_save_to_file", false),
         accent,
     }
 }
@@ -790,8 +795,11 @@ pub(crate) struct TranslateApp {
     hotkey_text: String,
     pub(crate) screenshot_hotkey_text: String,
     pub(crate) pin_hotkey_text: String,
+    pub(crate) selection_translate_hotkey_text: String,
+    pub(crate) input_translate_hotkey_text: String,
     pub(crate) hotkey_target: HotkeySlot,
     pub(crate) screenshot_enabled: bool,
+    pub(crate) screenshot_save_to_file: bool,
     screenshot_save_dir_input: Entity<InputState>,
     pub(crate) open_lang_menu: Option<LangMenuSide>,
     pub(crate) menu_anim: LangMenuAnim,
@@ -1144,7 +1152,10 @@ impl TranslateApp {
         let hotkey_text = hotkey.clone();
         let screenshot_hotkey_text = form.screenshot_hotkey.clone();
         let pin_hotkey_text = form.pin_hotkey.clone();
+        let selection_translate_hotkey_text = form.selection_translate_hotkey.clone();
+        let input_translate_hotkey_text = form.input_translate_hotkey.clone();
         let screenshot_enabled = form.screenshot_enabled;
+        let screenshot_save_to_file = form.screenshot_save_to_file;
         let focus_handle = cx.focus_handle();
         let (tx, rx) = std::sync::mpsc::channel::<UiEvent>();
         let mut this = Self {
@@ -1209,8 +1220,11 @@ impl TranslateApp {
             hotkey_text,
             screenshot_hotkey_text,
             pin_hotkey_text,
+            selection_translate_hotkey_text,
+            input_translate_hotkey_text,
             hotkey_target: HotkeySlot::Ocr,
             screenshot_enabled,
+            screenshot_save_to_file,
             screenshot_save_dir_input: screenshot_save_dir_input.clone(),
             open_lang_menu: None,
             menu_anim: LangMenuAnim::settled(),
@@ -1334,13 +1348,15 @@ impl TranslateApp {
             })
             .detach();
         }
-        // 全局快捷键：OCR 识屏 / 截图 / 贴图三个独立快捷键，分别触发独立回调。
+        // 全局快捷键：OCR 识屏 / 截图 / 贴图 / 划词翻译 / 输入翻译五个独立快捷键，分别触发独立回调。
         let hotkey_tx_ocr = tx.clone();
         let hotkey_cfg_ocr = this.config.clone();
         let hotkey_tx_shot = tx.clone();
         let hotkey_cfg_shot = this.config.clone();
         let hotkey_tx_pin = tx.clone();
         let hotkey_cfg_pin = this.config.clone();
+        let hotkey_tx_selection = tx.clone();
+        let hotkey_tx_input = tx.clone();
         let (initial_shot_hotkey, initial_pin_hotkey) = if this.screenshot_enabled {
             (
                 this.screenshot_hotkey_text.clone(),
@@ -1383,6 +1399,18 @@ impl TranslateApp {
                     hotkey_cfg_pin.clone(),
                 );
             },
+            &this.selection_translate_hotkey_text,
+            move || {
+                let tx = hotkey_tx_selection.clone();
+                std::thread::spawn(move || {
+                    let result = ocri_platform::capture_selected_text();
+                    let _ = tx.send(UiEvent::TranslateSelection(result));
+                });
+            },
+            &this.input_translate_hotkey_text,
+            move || {
+                let _ = hotkey_tx_input.send(UiEvent::InputTranslate);
+            },
         ) {
             log::warn!("全局快捷键未生效：{}", e);
             #[cfg(windows)]
@@ -1407,6 +1435,8 @@ impl TranslateApp {
                     UiEvent::Capture { origin, result } => {
                         app.on_screenshot_event(origin, result, cx)
                     }
+                    UiEvent::InputTranslate => app.show_input_translate(cx),
+                    UiEvent::TranslateSelection(result) => app.on_selection_translate(result, cx),
                 });
             }
         })
@@ -1614,6 +1644,42 @@ impl TranslateApp {
         .detach();
     }
 
+    /// 输入翻译快捷键：无论当前在设置页还是隐藏到托盘，都切回翻译页并聚焦输入框。
+    fn show_input_translate(&mut self, cx: &mut Context<Self>) {
+        self.stop_tts_playback();
+        self.return_to_translate_for_ocr();
+        self.present_main_window(cx);
+        self.save_status.clear();
+        self.status_line.clear();
+        cx.notify();
+    }
+
+    /// 划词翻译快捷键返回：成功时把选中文字填入输入框并自动翻译，失败时弹出窗口说明原因。
+    fn on_selection_translate(&mut self, result: Result<String, String>, cx: &mut Context<Self>) {
+        self.stop_tts_playback();
+        match result {
+            Ok(text) if !text.trim().is_empty() => {
+                self.return_to_translate_for_ocr();
+                self.pending_ocr_text = Some(text.trim().to_string());
+                self.status_line = "已读取选中文字并翻译".into();
+                self.present_main_window(cx);
+                cx.notify();
+            }
+            Ok(_) => {
+                self.return_to_translate_for_ocr();
+                self.status_line = "划词翻译：未读取到选中的文字，请先选中文本后重试".into();
+                self.present_main_window(cx);
+                cx.notify();
+            }
+            Err(e) => {
+                self.return_to_translate_for_ocr();
+                self.status_line = format!("划词翻译失败：{e}");
+                self.present_main_window(cx);
+                cx.notify();
+            }
+        }
+    }
+
     fn on_screenshot_event(
         &mut self,
         origin: CaptureOrigin,
@@ -1623,6 +1689,18 @@ impl TranslateApp {
         match result {
             Ok(ocri_platform::ScreenshotOutcome::Ocr { png }) => {
                 self.begin_ocr_png(png, cx);
+            }
+            Ok(ocri_platform::ScreenshotOutcome::Copied { ok, error }) => {
+                if ok {
+                    log::info!("截图已复制到剪贴板（未保存文件）");
+                    self.status_line = "截图已复制到剪贴板".into();
+                } else {
+                    let detail = error.unwrap_or_default();
+                    log::warn!("截图复制到剪贴板失败：{}", detail);
+                    self.status_line = format!("截图已截取，但复制到剪贴板失败：{detail}");
+                }
+                // 与保存截图一致：保持静默，不弹出、不激活主窗口。
+                cx.notify();
             }
             Ok(ocri_platform::ScreenshotOutcome::Saved { path, clipboard_ok }) => {
                 log::info!("截图已保存：{}（剪贴板：{}）", path, clipboard_ok);
@@ -1741,7 +1819,10 @@ impl TranslateApp {
         form.screenshot_enabled = self.screenshot_enabled;
         form.screenshot_hotkey = self.screenshot_hotkey_text.clone();
         form.pin_hotkey = self.pin_hotkey_text.clone();
+        form.selection_translate_hotkey = self.selection_translate_hotkey_text.clone();
+        form.input_translate_hotkey = self.input_translate_hotkey_text.clone();
         form.screenshot_save_dir = val(&self.screenshot_save_dir_input);
+        form.screenshot_save_to_file = self.screenshot_save_to_file;
         form
     }
 
@@ -2106,7 +2187,15 @@ impl TranslateApp {
             .config
             .string("screenshot_hotkey", DEFAULT_SCREENSHOT_HOTKEY);
         let old_pin_hotkey = self.config.string("pin_hotkey", DEFAULT_PIN_HOTKEY);
+        let old_selection_hotkey = self.config.string(
+            "selection_translate_hotkey",
+            DEFAULT_SELECTION_TRANSLATE_HOTKEY,
+        );
+        let old_input_hotkey = self
+            .config
+            .string("input_translate_hotkey", DEFAULT_INPUT_TRANSLATE_HOTKEY);
         let old_screenshot_enabled = self.config.bool("screenshot_enabled", false);
+        let old_screenshot_save_to_file = self.config.bool("screenshot_save_to_file", false);
         let form = self.collect_settings_form(cx);
         let report = form.apply(&self.config);
         if let Err(e) = ocri_platform::set_auto_start(form.auto_start) {
@@ -2120,11 +2209,20 @@ impl TranslateApp {
                 .config
                 .string("screenshot_hotkey", DEFAULT_SCREENSHOT_HOTKEY);
             let pin_key = self.config.string("pin_hotkey", DEFAULT_PIN_HOTKEY);
+            let selection_key = self.config.string(
+                "selection_translate_hotkey",
+                DEFAULT_SELECTION_TRANSLATE_HOTKEY,
+            );
+            let input_key = self
+                .config
+                .string("input_translate_hotkey", DEFAULT_INPUT_TRANSLATE_HOTKEY);
             let enabled = self.config.bool("screenshot_enabled", false);
             ocri_platform::update_hotkeys(
                 &ocr_key,
                 if enabled { shot_key.as_str() } else { "" },
                 if enabled { pin_key.as_str() } else { "" },
+                &selection_key,
+                &input_key,
             )
         };
         #[cfg(not(windows))]
@@ -2140,13 +2238,28 @@ impl TranslateApp {
             self.config
                 .set("pin_hotkey", serde_json::json!(old_pin_hotkey));
             self.config.set(
+                "selection_translate_hotkey",
+                serde_json::json!(old_selection_hotkey),
+            );
+            self.config.set(
+                "input_translate_hotkey",
+                serde_json::json!(old_input_hotkey),
+            );
+            self.config.set(
                 "screenshot_enabled",
                 serde_json::json!(old_screenshot_enabled),
+            );
+            self.config.set(
+                "screenshot_save_to_file",
+                serde_json::json!(old_screenshot_save_to_file),
             );
             self.hotkey_text = old_hotkey.clone();
             self.screenshot_hotkey_text = old_screenshot_hotkey;
             self.pin_hotkey_text = old_pin_hotkey;
+            self.selection_translate_hotkey_text = old_selection_hotkey;
+            self.input_translate_hotkey_text = old_input_hotkey;
             self.screenshot_enabled = old_screenshot_enabled;
+            self.screenshot_save_to_file = old_screenshot_save_to_file;
             self.save_status = if report.proxy_error {
                 format!("{}；{}", report.status_message(), e)
             } else {
