@@ -28,7 +28,8 @@ use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, 
 use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RWIN,
+    VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
 
@@ -163,6 +164,58 @@ fn selection_from_subtree(
     None
 }
 
+unsafe fn uia_read_selection(
+    uia: &IUIAutomation,
+    control_walker: Option<&IUIAutomationTreeWalker>,
+    raw_walker: Option<&IUIAutomationTreeWalker>,
+    log_focus: Option<&str>,
+) -> Option<String> {
+    let mut candidates = Vec::new();
+    if let Ok(el) = uia.GetFocusedElement() {
+        if let Some(tag) = log_focus {
+            let control_type = el.CurrentControlType().map(|v| v.0).unwrap_or(-1);
+            let class_name = el
+                .CurrentClassName()
+                .map(|b| String::from_utf16_lossy(&b))
+                .unwrap_or_default();
+            write_selection_log(&format!(
+                "uia-focus[{}] type={} class={}",
+                tag, control_type, class_name
+            ));
+        }
+        if let Some(walker) = control_walker.or(raw_walker) {
+            if let Some(text) = selection_from_ancestors(walker, &el) {
+                return Some(text);
+            }
+        }
+        candidates.push(el);
+    }
+    let hwnd_raw = GetForegroundWindow();
+    if !hwnd_raw.is_null() {
+        let hwnd = windows::Win32::Foundation::HWND(hwnd_raw as *mut core::ffi::c_void);
+        if let Ok(el) = uia.ElementFromHandle(hwnd) {
+            if let Some(walker) = control_walker.or(raw_walker) {
+                if let Some(text) = selection_from_ancestors(walker, &el) {
+                    return Some(text);
+                }
+            }
+            if let Some(walker) = control_walker {
+                let mut budget = 96usize;
+                if let Some(text) = selection_from_subtree(walker, &el, 5, &mut budget) {
+                    return Some(text);
+                }
+            }
+            candidates.push(el);
+        }
+    }
+    for el in &candidates {
+        if let Some(text) = selection_text_from_element(el) {
+            return Some(text);
+        }
+    }
+    None
+}
+
 /// 通过 Windows UI Automation 直接读取选中文本，成功时无需模拟 Ctrl+C。
 /// Chrome 等浏览器的页面选区通常挂在 Document 元素上，而焦点元素可能是子节点，
 /// 因此会从焦点元素向上查找，必要时在前台窗口的子树里查找支持 TextPattern 的元素。
@@ -177,37 +230,33 @@ fn try_uia_selected_text() -> Option<String> {
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
             let control_walker = uia.ControlViewWalker().ok();
             let raw_walker = uia.RawViewWalker().ok();
-            let mut candidates = Vec::new();
-            if let Ok(el) = uia.GetFocusedElement() {
-                if let Some(walker) = control_walker.as_ref().or(raw_walker.as_ref()) {
-                    if let Some(text) = selection_from_ancestors(walker, &el) {
-                        return Some(text);
-                    }
-                }
-                candidates.push(el);
+            let first = uia_read_selection(
+                &uia,
+                control_walker.as_ref(),
+                raw_walker.as_ref(),
+                Some("before"),
+            );
+            if first.is_some() {
+                return first;
             }
-            let hwnd_raw = GetForegroundWindow();
-            if !hwnd_raw.is_null() {
-                let hwnd = windows::Win32::Foundation::HWND(hwnd_raw as *mut core::ffi::c_void);
-                if let Ok(el) = uia.ElementFromHandle(hwnd) {
-                    if let Some(walker) = control_walker.as_ref().or(raw_walker.as_ref()) {
-                        if let Some(text) = selection_from_ancestors(walker, &el) {
-                            return Some(text);
-                        }
-                    }
-                    if let Some(walker) = control_walker.as_ref() {
-                        let mut budget = 96usize;
-                        if let Some(text) = selection_from_subtree(walker, &el, 5, &mut budget) {
-                            return Some(text);
-                        }
-                    }
-                    candidates.push(el);
-                }
-            }
-            for el in &candidates {
-                if let Some(text) = selection_text_from_element(el) {
-                    return Some(text);
-                }
+            // Chrome 使用 RegisterHotKey 的 Alt 组合键时，Alt 键事件仍可能送达 Chrome 并激活菜单栏，
+            // 导致页面选区失去焦点、UI Automation 与 Ctrl+C 都读不到文本；发一次 Esc 退出菜单后重试。
+            if foreground_class_name() == "Chrome_WidgetWin_1" {
+                let _ = send_key(VK_ESCAPE, false);
+                std::thread::sleep(Duration::from_millis(18));
+                let _ = send_key(VK_ESCAPE, true);
+                std::thread::sleep(Duration::from_millis(60));
+                let second = uia_read_selection(
+                    &uia,
+                    control_walker.as_ref(),
+                    raw_walker.as_ref(),
+                    Some("after-esc"),
+                );
+                write_selection_log(&format!(
+                    "chrome-esc-retry result={}",
+                    if second.is_some() { "text" } else { "none" }
+                ));
+                return second;
             }
             None
         })();

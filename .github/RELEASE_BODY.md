@@ -1,7 +1,7 @@
-## 本次更新（v0.1.34）
+## 本次更新（v0.1.35）
 
-- 针对 Chrome 等浏览器的划词翻译做补充修复：UI Automation 读取从焦点元素向上查找 TextPattern，并在前台窗口子树中查找 Document 文本模式，兼容页面选区挂在 Document 元素而上层焦点元素不支持 TextPattern 的情况。
-- 其他应用仍保持 UI Automation 优先、剪贴板回退的逻辑；如果仍失败，可查看配置目录下 `selection.log` 的最后几行定位原因。
+- 继续修复 Chrome 划词翻译时好时坏的问题：Alt+Shift 全局快捷键的 Alt 键事件可能送达 Chrome 并激活菜单栏，导致页面选区失去焦点，UI Automation 与回退的 Ctrl+C 都读不到文本；现在 Chrome 下首次读取失败时会自动发送 Esc 退出菜单并重试 UI Automation。
+- `selection.log` 增加焦点元素的控件类型、类名和 Esc 重试结果，便于进一步确认 Chrome 焦点状态。
 
 ## 下载哪个版本
 
