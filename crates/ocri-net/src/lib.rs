@@ -385,6 +385,25 @@ impl HttpClient {
         r.json()
     }
 
+    /// 读取文本资源（如 GitHub Releases Atom 订阅），不依赖 JSON 解析。
+    pub async fn get_text_with_timeout(
+        &self,
+        url: &str,
+        headers: &[(&str, String)],
+        timeout: Duration,
+    ) -> Result<String, NetError> {
+        let r = self
+            .send(reqwest::Method::GET, url, headers, &[], None, Some(timeout))
+            .await?;
+        if !r.status.is_success() {
+            return Err(NetError::Http {
+                status: r.status.as_u16(),
+                body: r.text.chars().take(400).collect(),
+            });
+        }
+        Ok(r.text)
+    }
+
     pub async fn post_json(
         &self,
         url: &str,
