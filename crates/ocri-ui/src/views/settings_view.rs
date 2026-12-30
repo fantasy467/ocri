@@ -725,7 +725,13 @@ fn render_hotkey_row(
         HotkeySlot::SelectionTranslate => app.selection_translate_hotkey_text.as_str(),
         HotkeySlot::InputTranslate => app.input_translate_hotkey_text.as_str(),
     };
-    let recorder_text = if active { "按快捷键…" } else { value };
+    let recorder_text = if active {
+        "按快捷键…"
+    } else if value.is_empty() {
+        "未设置"
+    } else {
+        value
+    };
     let recorder = HotkeyRecorder::new(id, recorder_text.to_string(), active, mono_font)
         .on_click(cx.listener(move |this, _, window, cx| {
             if this.recording_hotkey && this.hotkey_target == slot {
@@ -747,6 +753,15 @@ fn render_hotkey_row(
             cx.notify();
         }))
         .render(tokens, window, cx);
+    let clear_button = Button::new(SharedString::from(format!("clear-hotkey-{}", id)))
+        .text()
+        .xs()
+        .label("清除")
+        .disabled(value.is_empty())
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.clear_hotkey(slot, cx);
+        }))
+        .render(tokens, app.dark, window, cx);
     h_flex()
         .w_full()
         .min_h(px(42.))
@@ -759,7 +774,13 @@ fn render_hotkey_row(
                 .text_color(tokens.on_surface)
                 .child(title),
         )
-        .child(recorder)
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(4.))
+                .child(recorder)
+                .child(clear_button),
+        )
         .into_any_element()
 }
 

@@ -519,43 +519,17 @@ impl SettingsForm {
                 );
             }
         }
-        let hotkey = self.hotkey.trim();
-        let hotkey = if hotkey.is_empty() {
-            DEFAULT_HOTKEY
-        } else {
-            hotkey
-        };
-        config.set("ocr_hotkey", json!(hotkey));
-        let screenshot_hotkey = self.screenshot_hotkey.trim();
-        let screenshot_hotkey = if screenshot_hotkey.is_empty() {
-            DEFAULT_SCREENSHOT_HOTKEY
-        } else {
-            screenshot_hotkey
-        };
-        config.set("screenshot_hotkey", json!(screenshot_hotkey));
-        let pin_hotkey = self.pin_hotkey.trim();
-        let pin_hotkey = if pin_hotkey.is_empty() {
-            DEFAULT_PIN_HOTKEY
-        } else {
-            pin_hotkey
-        };
-        config.set("pin_hotkey", json!(pin_hotkey));
-        let input_translate_hotkey = self.input_translate_hotkey.trim();
-        let input_translate_hotkey = if input_translate_hotkey.is_empty() {
-            DEFAULT_INPUT_TRANSLATE_HOTKEY
-        } else {
-            input_translate_hotkey
-        };
-        config.set("input_translate_hotkey", json!(input_translate_hotkey));
-        let selection_translate_hotkey = self.selection_translate_hotkey.trim();
-        let selection_translate_hotkey = if selection_translate_hotkey.is_empty() {
-            DEFAULT_SELECTION_TRANSLATE_HOTKEY
-        } else {
-            selection_translate_hotkey
-        };
+        // 快捷键允许留空：空值表示用户取消了该全局快捷键，写回空串并保持未注册。
+        config.set("ocr_hotkey", json!(self.hotkey.trim()));
+        config.set("screenshot_hotkey", json!(self.screenshot_hotkey.trim()));
+        config.set("pin_hotkey", json!(self.pin_hotkey.trim()));
+        config.set(
+            "input_translate_hotkey",
+            json!(self.input_translate_hotkey.trim()),
+        );
         config.set(
             "selection_translate_hotkey",
-            json!(selection_translate_hotkey),
+            json!(self.selection_translate_hotkey.trim()),
         );
         config.set("screenshot_enabled", json!(self.screenshot_enabled));
         config.set(
@@ -676,29 +650,25 @@ mod tests {
         form.ocr_enabled.clear();
         form.translate_enabled.clear();
         form.hotkey = "   ".into();
-        form.apply(&config);
-        assert_eq!(config.ocr_services(), vec!["system"]);
-        assert_eq!(config.translate_services(), vec!["google"]);
-        assert_eq!(config.string("ocr_hotkey", ""), DEFAULT_HOTKEY);
         form.screenshot_hotkey = "  ".into();
         form.pin_hotkey = "  ".into();
-        form.apply(&config);
-        assert_eq!(
-            config.string("screenshot_hotkey", ""),
-            DEFAULT_SCREENSHOT_HOTKEY
-        );
-        assert_eq!(config.string("pin_hotkey", ""), DEFAULT_PIN_HOTKEY);
         form.input_translate_hotkey = " ".into();
         form.selection_translate_hotkey = " ".into();
         form.apply(&config);
-        assert_eq!(
-            config.string("input_translate_hotkey", ""),
-            DEFAULT_INPUT_TRANSLATE_HOTKEY
-        );
-        assert_eq!(
-            config.string("selection_translate_hotkey", ""),
-            DEFAULT_SELECTION_TRANSLATE_HOTKEY
-        );
+        assert_eq!(config.ocr_services(), vec!["system"]);
+        assert_eq!(config.translate_services(), vec!["google"]);
+        // 所有快捷键都允许清空为未设置状态，不再回退到默认快捷键。
+        assert_eq!(config.string("ocr_hotkey", "missing"), "");
+        assert_eq!(config.string("screenshot_hotkey", "missing"), "");
+        assert_eq!(config.string("pin_hotkey", "missing"), "");
+        assert_eq!(config.string("input_translate_hotkey", "missing"), "");
+        assert_eq!(config.string("selection_translate_hotkey", "missing"), "");
+        let loaded = SettingsForm::from_config(&config);
+        assert!(loaded.hotkey.is_empty());
+        assert!(loaded.screenshot_hotkey.is_empty());
+        assert!(loaded.pin_hotkey.is_empty());
+        assert!(loaded.input_translate_hotkey.is_empty());
+        assert!(loaded.selection_translate_hotkey.is_empty());
     }
 
     #[test]

@@ -1644,6 +1644,40 @@ impl TranslateApp {
         .detach();
     }
 
+    /// 清除某一项的全局快捷键：写回空串并立即生效；该功能仍保留，只是不再占用全局热键。
+    pub(crate) fn clear_hotkey(&mut self, slot: HotkeySlot, cx: &mut Context<Self>) {
+        if self.recording_hotkey {
+            self.cancel_hotkey_recording();
+        }
+        match slot {
+            HotkeySlot::Ocr => self.hotkey_text.clear(),
+            HotkeySlot::Screenshot => self.screenshot_hotkey_text.clear(),
+            HotkeySlot::Pin => self.pin_hotkey_text.clear(),
+            HotkeySlot::SelectionTranslate => self.selection_translate_hotkey_text.clear(),
+            HotkeySlot::InputTranslate => self.input_translate_hotkey_text.clear(),
+        }
+        self.apply_settings_now(cx);
+        let (key, default, label) = match slot {
+            HotkeySlot::Ocr => ("ocr_hotkey", DEFAULT_HOTKEY, "OCR 识屏"),
+            HotkeySlot::Screenshot => ("screenshot_hotkey", DEFAULT_SCREENSHOT_HOTKEY, "截图"),
+            HotkeySlot::Pin => ("pin_hotkey", DEFAULT_PIN_HOTKEY, "贴图"),
+            HotkeySlot::SelectionTranslate => (
+                "selection_translate_hotkey",
+                DEFAULT_SELECTION_TRANSLATE_HOTKEY,
+                "划词翻译",
+            ),
+            HotkeySlot::InputTranslate => (
+                "input_translate_hotkey",
+                DEFAULT_INPUT_TRANSLATE_HOTKEY,
+                "输入翻译",
+            ),
+        };
+        if self.config.string(key, default).is_empty() {
+            self.save_status = format!("已清除{label}快捷键，可随时重新点击录制");
+        }
+        cx.notify();
+    }
+
     /// 输入翻译快捷键：无论当前在设置页还是隐藏到托盘，都切回翻译页并聚焦输入框。
     fn show_input_translate(&mut self, cx: &mut Context<Self>) {
         self.stop_tts_playback();
