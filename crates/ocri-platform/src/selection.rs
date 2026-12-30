@@ -18,8 +18,8 @@ use windows_sys::Win32::System::DataExchange::{
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL,
-    VK_MENU, VK_SHIFT,
+    GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 
 static SELECTION_BUSY: AtomicBool = AtomicBool::new(false);
@@ -38,32 +38,57 @@ pub fn capture_selected_text() -> Result<String, String> {
     }
     let _guard = BusyGuard;
 
-    wait_modifiers_released();
-    std::thread::sleep(Duration::from_millis(35));
+    // 等快捷键修饰键、鼠标左键都松开后再模拟 Ctrl+C，避免用户仍按着 Alt/Shift 或正在拖选时复制不稳定。
+    wait_user_input_released();
+    std::thread::sleep(Duration::from_millis(80));
 
-    let backup_text = unsafe { read_clipboard_text() };
+    let backup_text = unsafe { read_clipboard_text(10, 12) };
     let before_seq = unsafe { GetClipboardSequenceNumber() };
 
-    send_ctrl_c()?;
+    let started = std::time::Instant::now();
+    let mut attempts = 0usize;
+    let mut last_send = std::time::Instant::now();
+    if let Err(e) = send_ctrl_c() {
+        log::warn!("划词翻译发送 Ctrl+C 失败：{}", e);
+        return Err(e);
+    }
+    attempts += 1;
 
     let mut captured: Option<String> = None;
-    // 给前台应用留出响应 Ctrl+C 的时间，最多等待 800ms。
-    for _ in 0..32 {
+    // 最多等待约 2.6 秒；超过 450ms 仍未检测到复制结果时重新发送一次 Ctrl+C，最多尝试 3 次。
+    while started.elapsed() < Duration::from_millis(2600) {
         std::thread::sleep(Duration::from_millis(25));
         let seq = unsafe { GetClipboardSequenceNumber() };
-        if seq == before_seq {
-            continue;
+        if seq != before_seq {
+            if let Some(text) = unsafe { read_clipboard_text(3, 10) } {
+                if !text.trim().is_empty() {
+                    captured = Some(text);
+                    break;
+                }
+            }
         }
-        if let Some(text) = unsafe { read_clipboard_text() } {
-            if !text.trim().is_empty() {
-                captured = Some(text);
-                break;
+        if attempts < 3 && last_send.elapsed() >= Duration::from_millis(450) {
+            std::thread::sleep(Duration::from_millis(60));
+            match send_ctrl_c() {
+                Ok(()) => {
+                    attempts += 1;
+                    last_send = std::time::Instant::now();
+                }
+                Err(e) => {
+                    log::warn!("划词翻译重试发送 Ctrl+C 失败：{}", e);
+                }
             }
         }
     }
 
     match captured {
         Some(text) => {
+            log::info!(
+                "划词翻译读取成功：耗时{}ms，尝试{}次，{}字",
+                started.elapsed().as_millis(),
+                attempts,
+                text.chars().count()
+            );
             // 读取成功后恢复原纯文本剪贴板；若原剪贴板不是文本（备份为空）则保留本次复制的文字。
             if let Some(original) = backup_text {
                 if !original.is_empty() && original != text {
@@ -73,6 +98,13 @@ pub fn capture_selected_text() -> Result<String, String> {
             Ok(text)
         }
         None => {
+            log::warn!(
+                "划词翻译未读取到选中文字：耗时{}ms，尝试{}次，剪贴板序号{}→{}",
+                started.elapsed().as_millis(),
+                attempts,
+                before_seq,
+                unsafe { GetClipboardSequenceNumber() }
+            );
             if let Some(original) = backup_text {
                 if !original.is_empty() {
                     let _ = unsafe { write_clipboard_text(&original) };
@@ -87,55 +119,60 @@ fn key_down(vk: u16) -> bool {
     unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 }
 }
 
-/// 等待快捷键的 Alt/Shift 修饰键松开，避免用户仍按住修饰键时模拟 Ctrl+C 被干扰。
-fn wait_modifiers_released() {
-    for _ in 0..25 {
-        if !key_down(VK_MENU) && !key_down(VK_SHIFT) {
+/// 等待快捷键修饰键以及鼠标左键松开，避免修饰键状态或拖选动作干扰模拟复制。
+fn wait_user_input_released() {
+    let keys = [VK_MENU, VK_SHIFT, VK_CONTROL, VK_LWIN, VK_RWIN, VK_LBUTTON];
+    for _ in 0..40 {
+        if keys.iter().all(|vk| !key_down(*vk)) {
             return;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
 }
 
+fn send_key(vk: u16, key_up: bool) -> bool {
+    let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16 };
+    let mut input: INPUT = unsafe { zeroed() };
+    input.r#type = INPUT_KEYBOARD;
+    input.Anonymous.ki = KEYBDINPUT {
+        wVk: vk,
+        wScan: scan,
+        dwFlags: if key_up { KEYEVENTF_KEYUP } else { 0 },
+        time: 0,
+        dwExtraInfo: 0,
+    };
+    unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) == 1 }
+}
+
+/// 分步发送 Ctrl+C（带扫描码和按键间隔），比一次性塞入四条输入事件更容易被浏览器等应用稳定接收。
 fn send_ctrl_c() -> Result<(), String> {
-    let vk_c: u16 = b'C' as u16;
-    let entries: [(u16, u32); 4] = [
-        (VK_CONTROL, 0),
-        (vk_c, 0),
-        (vk_c, KEYEVENTF_KEYUP),
-        (VK_CONTROL, KEYEVENTF_KEYUP),
-    ];
-    let mut inputs: [INPUT; 4] = unsafe { zeroed() };
-    for (slot, (vk, flags)) in inputs.iter_mut().zip(entries) {
-        slot.r#type = INPUT_KEYBOARD;
-        slot.Anonymous.ki = KEYBDINPUT {
-            wVk: vk,
-            wScan: 0,
-            dwFlags: flags,
-            time: 0,
-            dwExtraInfo: 0,
-        };
-    }
-    let sent = unsafe { SendInput(4, inputs.as_ptr(), size_of::<INPUT>() as i32) };
-    if sent == 4 {
+    let vk_c = b'C' as u16;
+    let ctrl_down = send_key(VK_CONTROL, false);
+    std::thread::sleep(Duration::from_millis(18));
+    let c_down = send_key(vk_c, false);
+    std::thread::sleep(Duration::from_millis(30));
+    let c_up = send_key(vk_c, true);
+    std::thread::sleep(Duration::from_millis(12));
+    let ctrl_up = send_key(VK_CONTROL, true);
+    if ctrl_down && c_down && c_up && ctrl_up {
         Ok(())
     } else {
         Err("模拟复制快捷键失败".into())
     }
 }
 
-unsafe fn open_clipboard() -> bool {
-    for _ in 0..12 {
+unsafe fn open_clipboard(attempts: usize, interval_ms: u64) -> bool {
+    for _ in 0..attempts.max(1) {
         if OpenClipboard(null_mut()) != 0 {
             return true;
         }
-        std::thread::sleep(Duration::from_millis(15));
+        std::thread::sleep(Duration::from_millis(interval_ms));
     }
     false
 }
 
-unsafe fn read_clipboard_text() -> Option<String> {
-    if !open_clipboard() {
+unsafe fn read_clipboard_text(attempts: usize, interval_ms: u64) -> Option<String> {
+    if !open_clipboard(attempts, interval_ms) {
         return None;
     }
     let handle = GetClipboardData(CF_UNICODETEXT as u32);
@@ -162,7 +199,7 @@ unsafe fn read_clipboard_text() -> Option<String> {
 }
 
 unsafe fn write_clipboard_text(text: &str) -> bool {
-    if !open_clipboard() {
+    if !open_clipboard(12, 15) {
         return false;
     }
     let mut ok = false;
