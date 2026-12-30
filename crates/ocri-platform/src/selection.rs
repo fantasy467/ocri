@@ -15,7 +15,8 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
+    IUIAutomationTreeWalker, UIA_TextPatternId,
 };
 
 use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL};
@@ -86,7 +87,85 @@ fn write_selection_log(line: &str) {
     }
 }
 
-/// 通过 Windows UI Automation 直接读取焦点元素的选中文本，成功时无需模拟 Ctrl+C。
+fn selection_text_from_element(el: &IUIAutomationElement) -> Option<String> {
+    unsafe {
+        let pattern = el
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .ok()?;
+        let ranges = pattern.GetSelection().ok()?;
+        let len = ranges.Length().ok()?;
+        for i in 0..len.min(8) {
+            let Ok(range) = ranges.GetElement(i) else {
+                continue;
+            };
+            let Ok(text) = range.GetText(-1) else {
+                continue;
+            };
+            let value = String::from_utf16_lossy(&text);
+            if !value.trim().is_empty() {
+                return Some(value);
+            }
+        }
+        None
+    }
+}
+
+fn selection_from_ancestors(
+    walker: &IUIAutomationTreeWalker,
+    element: &IUIAutomationElement,
+) -> Option<String> {
+    unsafe {
+        let mut current = element.clone();
+        for _ in 0..12 {
+            if let Some(text) = selection_text_from_element(&current) {
+                return Some(text);
+            }
+            match walker.GetParentElement(&current) {
+                Ok(parent) => current = parent,
+                Err(_) => break,
+            }
+        }
+        None
+    }
+}
+
+fn selection_from_subtree(
+    walker: &IUIAutomationTreeWalker,
+    element: &IUIAutomationElement,
+    depth: usize,
+    budget: &mut usize,
+) -> Option<String> {
+    if *budget == 0 {
+        return None;
+    }
+    *budget -= 1;
+    unsafe {
+        if let Some(text) = selection_text_from_element(element) {
+            return Some(text);
+        }
+        if depth == 0 || *budget == 0 {
+            return None;
+        }
+        let mut child = walker.GetFirstChildElement(element).ok()?;
+        loop {
+            if let Some(text) = selection_from_subtree(walker, &child, depth - 1, budget) {
+                return Some(text);
+            }
+            if *budget == 0 {
+                break;
+            }
+            match walker.GetNextSiblingElement(&child) {
+                Ok(next) => child = next,
+                Err(_) => break,
+            }
+        }
+    }
+    None
+}
+
+/// 通过 Windows UI Automation 直接读取选中文本，成功时无需模拟 Ctrl+C。
+/// Chrome 等浏览器的页面选区通常挂在 Document 元素上，而焦点元素可能是子节点，
+/// 因此会从焦点元素向上查找，必要时在前台窗口的子树里查找支持 TextPattern 的元素。
 fn try_uia_selected_text() -> Option<String> {
     unsafe {
         let init = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -96,40 +175,38 @@ fn try_uia_selected_text() -> Option<String> {
         let result = (|| -> Option<String> {
             let uia: IUIAutomation =
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
-            let mut elements = Vec::new();
+            let control_walker = uia.ControlViewWalker().ok();
+            let raw_walker = uia.RawViewWalker().ok();
+            let mut candidates = Vec::new();
             if let Ok(el) = uia.GetFocusedElement() {
-                elements.push(el);
+                if let Some(walker) = control_walker.as_ref().or(raw_walker.as_ref()) {
+                    if let Some(text) = selection_from_ancestors(walker, &el) {
+                        return Some(text);
+                    }
+                }
+                candidates.push(el);
             }
             let hwnd_raw = GetForegroundWindow();
             if !hwnd_raw.is_null() {
                 let hwnd = windows::Win32::Foundation::HWND(hwnd_raw as *mut core::ffi::c_void);
                 if let Ok(el) = uia.ElementFromHandle(hwnd) {
-                    elements.push(el);
+                    if let Some(walker) = control_walker.as_ref().or(raw_walker.as_ref()) {
+                        if let Some(text) = selection_from_ancestors(walker, &el) {
+                            return Some(text);
+                        }
+                    }
+                    if let Some(walker) = control_walker.as_ref() {
+                        let mut budget = 96usize;
+                        if let Some(text) = selection_from_subtree(walker, &el, 5, &mut budget) {
+                            return Some(text);
+                        }
+                    }
+                    candidates.push(el);
                 }
             }
-            for el in elements {
-                let Ok(pattern) =
-                    el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
-                else {
-                    continue;
-                };
-                let Ok(ranges) = pattern.GetSelection() else {
-                    continue;
-                };
-                let Ok(len) = ranges.Length() else {
-                    continue;
-                };
-                for i in 0..len.min(8) {
-                    let Ok(range) = ranges.GetElement(i) else {
-                        continue;
-                    };
-                    let Ok(text) = range.GetText(-1) else {
-                        continue;
-                    };
-                    let value = String::from_utf16_lossy(&text);
-                    if !value.trim().is_empty() {
-                        return Some(value);
-                    }
+            for el in &candidates {
+                if let Some(text) = selection_text_from_element(el) {
+                    return Some(text);
                 }
             }
             None
