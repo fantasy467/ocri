@@ -1,14 +1,22 @@
 //! 划词翻译：读取前台应用当前选中的文本。
 //!
-//! 第一版采用“模拟 Ctrl+C + 读取剪贴板”的通用方案：先等待用户松开快捷键修饰键，
-//! 记录原剪贴板纯文本，再向前台窗口发送 Ctrl+C；检测到剪贴板更新后读取 Unicode 文本，
-//! 并尽量把原纯文本恢复回去。管理员窗口、终端或游戏等非标准控件可能无法读取，
-//! 此时返回明确错误由 UI 提示用户。
+//! 优先通过 Windows UI Automation 直接读取前台焦点元素的选中文本；不可用时回退为
+//! “模拟 Ctrl+C + 读取剪贴板”，读取后尽量恢复原纯文本剪贴板。管理员窗口、终端或游戏等
+//! 非标准控件可能无法读取，此时返回明确错误由 UI 提示用户；详细诊断写入配置目录的 selection.log。
 
+use std::io::Write as _;
 use std::mem::{size_of, zeroed};
+use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId,
+};
 
 use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL};
 use windows_sys::Win32::System::DataExchange::{
@@ -21,6 +29,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT,
     KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
 
 static SELECTION_BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -32,32 +41,167 @@ impl Drop for BusyGuard {
     }
 }
 
+fn foreground_class_name() -> String {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return String::new();
+        }
+        let mut buf = [0u16; 128];
+        let len = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if len <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..len as usize])
+    }
+}
+
+fn selection_log_path() -> Option<PathBuf> {
+    let dir = if let Some(custom) = std::env::var_os("OCRI_CONFIG_DIR") {
+        PathBuf::from(custom)
+    } else {
+        PathBuf::from(std::env::var_os("APPDATA")?).join("Ocri")
+    };
+    let path = dir.join("selection.log");
+    if let Ok(meta) = std::fs::metadata(&path) {
+        // 控制日志体积，超过 512KB 时重新开始记录。
+        if meta.len() > 512 * 1024 {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    Some(path)
+}
+
+fn write_selection_log(line: &str) {
+    let Some(path) = selection_log_path() else {
+        return;
+    };
+    let stamp = chrono::Local::now().format("%m-%d %H:%M:%S%.3f");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "[{}] {}", stamp, line);
+    }
+}
+
+/// 通过 Windows UI Automation 直接读取焦点元素的选中文本，成功时无需模拟 Ctrl+C。
+fn try_uia_selected_text() -> Option<String> {
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_MULTITHREADED);
+        if init.ok().is_err() {
+            return None;
+        }
+        let result = (|| -> Option<String> {
+            let uia: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            let mut elements = Vec::new();
+            if let Ok(el) = uia.GetFocusedElement() {
+                elements.push(el);
+            }
+            let hwnd_raw = GetForegroundWindow();
+            if !hwnd_raw.is_null() {
+                let hwnd = windows::Win32::Foundation::HWND(hwnd_raw as *mut core::ffi::c_void);
+                if let Ok(el) = uia.ElementFromHandle(hwnd) {
+                    elements.push(el);
+                }
+            }
+            for el in elements {
+                let Ok(pattern) =
+                    el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                else {
+                    continue;
+                };
+                let Ok(ranges) = pattern.GetSelection() else {
+                    continue;
+                };
+                let Ok(len) = ranges.Length() else {
+                    continue;
+                };
+                for i in 0..len.min(8) {
+                    let Ok(range) = ranges.GetElement(i) else {
+                        continue;
+                    };
+                    let Ok(text) = range.GetText(-1) else {
+                        continue;
+                    };
+                    let value = String::from_utf16_lossy(&text);
+                    if !value.trim().is_empty() {
+                        return Some(value);
+                    }
+                }
+            }
+            None
+        })();
+        CoUninitialize();
+        result
+    }
+}
+
 pub fn capture_selected_text() -> Result<String, String> {
     if SELECTION_BUSY.swap(true, Ordering::SeqCst) {
         return Err("正在读取选中文字，请稍候".into());
     }
     let _guard = BusyGuard;
 
-    // 等快捷键修饰键、鼠标左键都松开后再模拟 Ctrl+C，避免用户仍按着 Alt/Shift 或正在拖选时复制不稳定。
+    let fg_class = foreground_class_name();
+    // 等快捷键修饰键、鼠标左键都松开后再读取/复制，避免用户仍按着 Alt/Shift 或正在拖选时读取不稳定。
     wait_user_input_released();
-    std::thread::sleep(Duration::from_millis(80));
+    std::thread::sleep(Duration::from_millis(60));
+
+    // 先并行启动 UI Automation 读取，多数浏览器/编辑器可直接拿到选中文本，不依赖模拟按键。
+    let (uia_tx, uia_rx) = std::sync::mpsc::channel::<Option<String>>();
+    std::thread::spawn(move || {
+        let _ = uia_tx.send(try_uia_selected_text());
+    });
+
+    let started = std::time::Instant::now();
+    match uia_rx.recv_timeout(Duration::from_millis(260)) {
+        Ok(Some(text)) if !text.trim().is_empty() => {
+            write_selection_log(&format!(
+                "fg={} source=uia elapsed={}ms chars={}",
+                fg_class,
+                started.elapsed().as_millis(),
+                text.chars().count()
+            ));
+            return Ok(text);
+        }
+        Ok(_) => {}
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {}
+    }
 
     let backup_text = unsafe { read_clipboard_text(10, 12) };
     let before_seq = unsafe { GetClipboardSequenceNumber() };
 
-    let started = std::time::Instant::now();
     let mut attempts = 0usize;
     let mut last_send = std::time::Instant::now();
     if let Err(e) = send_ctrl_c() {
         log::warn!("划词翻译发送 Ctrl+C 失败：{}", e);
+        write_selection_log(&format!(
+            "fg={} source=clipboard send_error={}",
+            fg_class, e
+        ));
         return Err(e);
     }
     attempts += 1;
 
     let mut captured: Option<String> = None;
-    // 最多等待约 2.6 秒；超过 450ms 仍未检测到复制结果时重新发送一次 Ctrl+C，最多尝试 3 次。
-    while started.elapsed() < Duration::from_millis(2600) {
+    let mut source = "clipboard";
+    // 同时等待剪贴板复制结果与 UIA 结果；剪贴板超过 350ms 无变化时重发 Ctrl+C，最多尝试 3 次。
+    while started.elapsed() < Duration::from_millis(1800) {
         std::thread::sleep(Duration::from_millis(25));
+        match uia_rx.try_recv() {
+            Ok(Some(text)) if !text.trim().is_empty() => {
+                captured = Some(text);
+                source = "uia-late";
+                break;
+            }
+            Ok(_) => {}
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+        }
         let seq = unsafe { GetClipboardSequenceNumber() };
         if seq != before_seq {
             if let Some(text) = unsafe { read_clipboard_text(3, 10) } {
@@ -67,7 +211,7 @@ pub fn capture_selected_text() -> Result<String, String> {
                 }
             }
         }
-        if attempts < 3 && last_send.elapsed() >= Duration::from_millis(450) {
+        if attempts < 3 && last_send.elapsed() >= Duration::from_millis(350) {
             std::thread::sleep(Duration::from_millis(60));
             match send_ctrl_c() {
                 Ok(()) => {
@@ -84,11 +228,22 @@ pub fn capture_selected_text() -> Result<String, String> {
     match captured {
         Some(text) => {
             log::info!(
-                "划词翻译读取成功：耗时{}ms，尝试{}次，{}字",
+                "划词翻译读取成功：耗时{}ms，尝试{}次，来源{}，{}字",
                 started.elapsed().as_millis(),
                 attempts,
+                source,
                 text.chars().count()
             );
+            write_selection_log(&format!(
+                "fg={} source={} elapsed={}ms attempts={} chars={} seq={}->{}",
+                fg_class,
+                source,
+                started.elapsed().as_millis(),
+                attempts,
+                text.chars().count(),
+                before_seq,
+                unsafe { GetClipboardSequenceNumber() }
+            ));
             // 读取成功后恢复原纯文本剪贴板；若原剪贴板不是文本（备份为空）则保留本次复制的文字。
             if let Some(original) = backup_text {
                 if !original.is_empty() && original != text {
@@ -105,6 +260,14 @@ pub fn capture_selected_text() -> Result<String, String> {
                 before_seq,
                 unsafe { GetClipboardSequenceNumber() }
             );
+            write_selection_log(&format!(
+                "fg={} source=none elapsed={}ms attempts={} seq={}->{}",
+                fg_class,
+                started.elapsed().as_millis(),
+                attempts,
+                before_seq,
+                unsafe { GetClipboardSequenceNumber() }
+            ));
             if let Some(original) = backup_text {
                 if !original.is_empty() {
                     let _ = unsafe { write_clipboard_text(&original) };
@@ -147,6 +310,11 @@ fn send_key(vk: u16, key_up: bool) -> bool {
 /// 分步发送 Ctrl+C（带扫描码和按键间隔），比一次性塞入四条输入事件更容易被浏览器等应用稳定接收。
 fn send_ctrl_c() -> Result<(), String> {
     let vk_c = b'C' as u16;
+    // 先补发修饰键抬起，清除前台应用可能残留的 Alt/Shift 逻辑按下状态，避免 Ctrl+C 被识别成组合键。
+    for vk in [VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN] {
+        let _ = send_key(vk, true);
+    }
+    std::thread::sleep(Duration::from_millis(12));
     let ctrl_down = send_key(VK_CONTROL, false);
     std::thread::sleep(Duration::from_millis(18));
     let c_down = send_key(vk_c, false);
